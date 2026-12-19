@@ -1,0 +1,1785 @@
+extends Node3D
+
+# =============================================================================
+# 琉璃生态缸 · Stylized Low-Poly Aquarium (Godot 4.8 Forward+)
+# - Schooling fish and individual patrols
+# - Stylized Animated Water Surface + Dancing Caustics + God-Ray Shafts + Rimless Glass
+# - Interactive Orbit Camera, 3 Lighting Moods (1/2/3), Fish Feeding (Space)
+# =============================================================================
+
+const DEFAULT_HALF := Vector2(1.60, .85)
+var table_half := Vector2(2.37,1.32)
+var tank_half_x := DEFAULT_HALF.x
+var tank_half_z := DEFAULT_HALF.y
+var panes_mesh: Array[MeshInstance3D] = []
+var rims_mesh: Array[MeshInstance3D] = []
+var tank_slab := BoxMesh.new()
+var volume_box := BoxMesh.new()
+var water_mi_node: MeshInstance3D
+var led_mi_node: MeshInstance3D
+var lamp: Node3D
+var lamp_strip := BoxMesh.new()
+var filter_parts: Array[Node3D] = []
+var lily_offset := Vector3.ZERO
+const GLASS_THICKNESS := 0.028
+const DEFAULT_HEIGHT := 1.45
+var tank_height := DEFAULT_HEIGHT
+var water_level := 1.32
+
+const DEFAULT_FLOW := Vector3(-1.20, 1.21, -0.16)
+var flow_origin := DEFAULT_FLOW
+const FLOW_DIR := Vector3(0.982, -0.059, 0.177)
+
+var shader_water: Shader
+var shader_glass: Shader
+var shader_caustics: Shader
+const Collection = preload("res://scripts/fish_collection.gd")
+var styles := preload("res://scripts/model_styles.gd").new()
+var room_models: Array[Node] = []
+var equipment: Array[Node] = []
+var water_grid := PlaneMesh.new()
+var school_description: String
+var shader_fish: Shader
+var shader_lily_pipe: Shader
+var shader_bubble: Shader
+var mm_airstone: MultiMesh
+var mm_jet: MultiMesh
+
+var cam_pivot: Node3D
+var camera: Camera3D
+var cam_yaw := -0.34
+var cam_pitch := -0.155
+var cam_dist := 5.95
+var cam_target := Vector3(0.20, 0.52, -0.10)
+var is_dragging := false
+var last_mouse := Vector2.ZERO
+
+var sun_light: DirectionalLight3D
+var rim_light: DirectionalLight3D
+var room_fill: OmniLight3D
+var spot_l: SpotLight3D
+var spot_r: SpotLight3D
+var bounce_light: OmniLight3D
+var world_env: WorldEnvironment
+var water_fog_vol: FogVolume
+var water_fog_mat: FogMaterial
+var water_mat: ShaderMaterial
+var glass_pane_mat: ShaderMaterial
+var glass_edge_mat: ShaderMaterial
+var pipe_glass_mat: ShaderMaterial
+var volume_mat: StandardMaterial3D
+var caustics_mats: Array[ShaderMaterial] = []
+var fish_mats: Array[ShaderMaterial] = []
+var led_strip_mat: StandardMaterial3D
+var sky_backdrop_mat: ShaderMaterial
+var shaft_mat := ShaderMaterial.new()
+var table_mat := ShaderMaterial.new()
+var window_light: SpotLight3D
+var room_root: Node3D
+var filter_flow_enabled := true
+var filter_btn: Button
+var generator_btn: Button
+var design_btn: Button
+const Designer = preload("res://scripts/aquascape_designer.gd")
+const TidalTank = preload("res://scripts/tidal_tank.gd")
+const FishAI = preload("res://scripts/fish_ai.gd")
+const FreshwaterPack = preload("res://scripts/freshwater_fish_pack.gd")
+const ShrimpColony = preload("res://scripts/shrimp_colony.gd")
+const CrabColony = preload("res://scripts/crab_colony.gd")
+const BottomCritters = preload("res://scripts/bottom_critters.gd")
+const FilterSystem = preload("res://scripts/filter_system.gd")
+var designer: Designer
+var tidal_tank: TidalTank
+var fish_ai := FishAI.new()
+var filter_sys: FilterSystem
+var shrimp_colony: ShrimpColony
+var crab_colony: CrabColony
+var bottom_critters: BottomCritters
+var freshwater_nodes: Array[Node3D] = []
+var tide_btn: Button
+var orig_sand_inst: Node3D
+var ui_canvas: CanvasLayer
+var tank_hide_list: Array[Node3D] = []
+var rect_glass_nodes: Array[Node3D] = []
+var rect_water_nodes: Array[Node3D] = []
+var default_scape_list: Array[Node3D] = []
+
+var restore_hud := true
+var hud_root: Control
+var mood_label: Label
+var mood_buttons: Array[Button] = []
+var current_mood := 0
+
+# Living aquarium entities
+@export var detailed_plants := true
+@export var detailed_fish := true
+var fishes: Array[Dictionary] = []
+var bubbles: Array[Dictionary] = []
+var jet_bubbles: Array[Dictionary] = []
+var pellets: Array[Dictionary] = []
+var school_anchor := Vector3(0.0, 0.76, 0.0)
+var guppy_anchor := Vector3(-0.15, 0.96, 0.06)
+# Live surface ripples fed into stylized_water_surface.gdshader (up to 8 active rings)
+var surface_ripples: Array[Vector4] = []
+var ripple_cursor := 0
+var ripple_spawn_t := 0.0
+var school_time := 0.0
+var rng := RandomNumberGenerator.new()
+
+# Coral anemone reef home for Clownfish symbiosis (Godot coords: Blender (x, y, z) -> (x, z, -y))
+const CLOWN_HOME := Vector3(0.96, 0.44, 0.16)
+
+# Soft obstacle spheres inside the tank (matching Seiryu rocks + driftwood + coral bases in Godot coords!)
+var obstacles := [
+	{"pos": Vector3(-0.92, 0.40, -0.22), "r": 0.46}, # Oyaishi main rock
+	{"pos": Vector3( 0.96, 0.34, -0.14), "r": 0.40}, # Fukuishi right rock
+	{"pos": Vector3(-0.48, 0.22,  0.22), "r": 0.26}, # Soeishi left
+	{"pos": Vector3( 0.56, 0.20,  0.26), "r": 0.24}, # Soeishi right
+	{"pos": Vector3( 0.06, 0.20, -0.34), "r": 0.28}, # Center slate
+	{"pos": Vector3(-0.55, 0.65, -0.08), "r": 0.28}, # Driftwood core
+	{"pos": Vector3(-1.44, 0.85, -0.52), "r": 0.14}, # Lily-pipe inflow strainer
+]
+
+# Screenshot verification mode (--verify-shots)
+var verify_mode := false
+var verify_timer := 0.0
+var verify_stage := 0
+var verify_dir := ProjectSettings.globalize_path("res://").path_join("../godot_shots").simplify_path()
+
+func _ready() -> void:
+	rng.seed = 202612
+	for arg in OS.get_cmdline_user_args():
+		if arg == "--verify-shots":
+			verify_mode = true
+
+	shader_water = load("res://shaders/stylized_water_surface.gdshader")
+	shader_glass = load("res://shaders/rimless_glass.gdshader")
+	shader_caustics = load("res://shaders/underwater_caustics.gdshader")
+	shader_fish = load("res://shaders/fish_swim.gdshader")
+	shader_lily_pipe = load("res://shaders/lily_pipe_glass.gdshader")
+	shader_bubble = load("res://shaders/bubble_optical.gdshader")
+
+	_build_environment_and_lights()
+	_build_studio_room()
+	_load_aquascape_models()
+	_build_water_glass_and_rays()
+	_build_bubbles()
+	_spawn_all_fish()
+	_build_camera()
+	_build_ui()
+	_init_ripples()
+	_apply_mood(0)
+
+	if "--burrow" in OS.get_cmdline_user_args():
+		cam_target = Vector3(-0.055,0.135,0.48)
+		cam_dist = 1.18
+		cam_pitch = -0.59
+		cam_yaw = -0.17
+		_update_camera_transform()
+		hud_root.hide()
+		designer.burrow.repeat = true
+		designer.demo_burrow()
+	if "--generator" in OS.get_cmdline_user_args():
+		_open_generator()
+	if verify_mode:
+		DirAccess.make_dir_recursive_absolute(verify_dir)
+		hud_root.visible = true
+
+func _build_environment_and_lights() -> void:
+	world_env = WorldEnvironment.new()
+	var env := Environment.new()
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color(0.045, 0.065, 0.095)
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.28, 0.52, 0.64)
+	env.ambient_light_energy = 0.65
+	env.tonemap_mode = Environment.TONE_MAPPER_ACES
+	env.tonemap_exposure = 0.96
+	env.glow_enabled = true
+	env.glow_intensity = 0.28
+	env.glow_strength = 0.65
+	env.glow_bloom = 0.06
+	env.glow_hdr_threshold = 1.48
+	env.ssao_enabled = true
+	env.ssao_radius = 0.65
+	env.ssao_intensity = 2.25
+	env.ssao_light_affect = 0.42
+	# The active mood controls haze. Local volumes provide water and window scattering.
+	env.volumetric_fog_enabled = true
+	env.volumetric_fog_density = 0.0
+	env.volumetric_fog_length = 12.0
+	env.volumetric_fog_anisotropy = 0.58
+	env.volumetric_fog_ambient_inject = 0.18
+	env.volumetric_fog_detail_spread = 1.6
+	env.volumetric_fog_temporal_reprojection_enabled = true
+	world_env.environment = env
+	add_child(world_env)
+
+	# Sun direction is animated by _update_sun().
+	sun_light = DirectionalLight3D.new()
+	sun_light.rotation_degrees = Vector3(-58.0, 26.0, 0.0)
+	sun_light.light_color = Color(1.0, 0.97, 0.92)
+	sun_light.light_energy = 0.68
+	sun_light.light_volumetric_fog_energy = 0.58
+	sun_light.shadow_enabled = true
+	sun_light.shadow_bias = 0.025
+	sun_light.shadow_blur = 1.4
+	sun_light.directional_shadow_max_distance = 19.0
+	sun_light.light_angular_distance = 0.65
+	add_child(sun_light)
+
+	# Subtle rim light from behind-side to catch thick glass edges & fish silhouettes
+	rim_light = DirectionalLight3D.new()
+	rim_light.rotation_degrees = Vector3(-22.0, -148.0, 0.0)
+	rim_light.light_color = Color(0.58, 0.88, 1.0)
+	rim_light.light_energy = 0.45
+	rim_light.light_volumetric_fog_energy = 0.0
+	rim_light.shadow_enabled = false
+	add_child(rim_light)
+
+	# Warm bounce from the oak floor.
+	room_fill = OmniLight3D.new()
+	room_fill.position = Vector3(-2.4, 1.6, 2.8)
+	room_fill.omni_range = 11.0
+	room_fill.light_energy = 0.95
+	room_fill.light_volumetric_fog_energy = 0.0
+	room_fill.light_color = Color(1.0, 0.92, 0.84)
+	add_child(room_fill)
+
+	# Twin SHADOW-CASTING architectural overhead LED pool spotlights inside the suspended bar!
+	spot_l = SpotLight3D.new()
+	spot_l.position = Vector3(-0.72, 1.75, 0.0)
+	spot_l.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+	spot_l.spot_range = 4.5
+	spot_l.spot_angle = 64.0
+	spot_l.spot_attenuation = 1.05
+	spot_l.light_energy = 1.08
+	spot_l.light_volumetric_fog_energy = 2.6
+	spot_l.light_color = Color(0.92, 0.98, 1.0)
+	spot_l.shadow_enabled = true
+	spot_l.shadow_bias = 0.012
+	spot_l.shadow_blur = 1.8
+	add_child(spot_l)
+
+	spot_r = SpotLight3D.new()
+	spot_r.position = Vector3(0.72, 1.75, 0.0)
+	spot_r.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+	spot_r.spot_range = 4.5
+	spot_r.spot_angle = 64.0
+	spot_r.spot_attenuation = 1.05
+	spot_r.light_energy = 1.08
+	spot_r.light_volumetric_fog_energy = 2.8
+	spot_r.light_color = Color(0.95, 0.98, 1.0)
+	spot_r.shadow_enabled = true
+	spot_r.shadow_bias = 0.012
+	spot_r.shadow_blur = 1.8
+	add_child(spot_r)
+
+	# Soft underwater turquoise bounce light so fish bellies glow gently without washing out sand!
+	bounce_light = OmniLight3D.new()
+	bounce_light.position = Vector3(0.0, 0.62, 0.35)
+	bounce_light.omni_range = 3.2
+	bounce_light.light_energy = 0.55
+	bounce_light.light_volumetric_fog_energy = 0.45
+	bounce_light.light_color = Color(0.30, 0.82, 0.92)
+	add_child(bounce_light)
+
+func _build_studio_room() -> void:
+	# Cozy minimalist Japanese/Nordic living room enclosure + panoramic window & outside view!
+	room_root = Node3D.new()
+	add_child(room_root)
+	tank_hide_list.append(room_root)
+
+	# Blender owns the interior. Godot supplies moving light and water reflections.
+	table_mat.shader = preload("res://shaders/sunlit_oak.gdshader")
+	var interior := preload("res://assets/models/sunroom.glb").instantiate()
+	room_root.add_child(interior)
+	var low_room := preload("res://assets/models/low_sunroom.glb").instantiate()
+	room_root.add_child(low_room)
+	room_models.assign([low_room,interior])
+	var top := interior.find_child("AquariumTop", true, false) as MeshInstance3D
+	if top:
+		var oak := top.get_active_material(0) as StandardMaterial3D
+		if oak:
+			table_mat.set_shader_parameter("oak_grain", oak.albedo_texture)
+		top.material_override = table_mat
+	else:
+		push_warning("Missing AquariumTop in sunroom.glb")
+
+	# 4. Scenic Outdoor Backdrop seen right through the panoramic window!
+	var sky_mi := MeshInstance3D.new()
+	var sqm := QuadMesh.new(); sqm.size = Vector2(40.0, 23.0)
+	sky_mi.mesh = sqm; sky_mi.position = Vector3(4.2, 2.0, -10.2)
+	sky_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	sky_backdrop_mat = ShaderMaterial.new()
+	sky_backdrop_mat.shader = preload("res://shaders/window_sky.gdshader")
+	sky_mi.material_override = sky_backdrop_mat
+	room_root.add_child(sky_mi)
+
+	var shafts := FogVolume.new()
+	shafts.size = Vector3(11.0, 5.4, 5.5)
+	shafts.position = Vector3(0.4, 1.25, 0.18)
+	shaft_mat.shader = preload("res://shaders/window_light.gdshader")
+	shafts.material = shaft_mat
+	room_root.add_child(shafts)
+
+	# Warm window sunlight streaming diagonally into the room!
+	window_light = SpotLight3D.new()
+	window_light.position = Vector3(4.2, 2.35, -3.4)
+	window_light.look_at_from_position(Vector3(4.2, 2.35, -3.4), Vector3(0.0, 0.35, 0.0), Vector3.UP)
+	window_light.spot_range = 12.0; window_light.spot_angle = 58.0; window_light.spot_attenuation = 1.15
+	window_light.light_energy = 2.2; window_light.light_color = Color(1.0, 0.96, 0.88)
+	window_light.shadow_enabled = true; window_light.shadow_blur = 2.2
+	room_root.add_child(window_light)
+
+	# Glowing emissive LED bar strip tucked cleanly under the overhead lamp housing!
+	var led_mi := MeshInstance3D.new()
+	led_mi_node = led_mi
+	var bm := lamp_strip
+	bm.size = Vector3(2.70, 0.018, 0.11)
+	led_mi.mesh = bm
+	led_mi.position = Vector3(0.0, 1.782, 0.0)
+	led_strip_mat = StandardMaterial3D.new()
+	led_strip_mat.albedo_color = Color(1.0, 0.98, 0.95)
+	led_strip_mat.emission_enabled = true
+	led_strip_mat.emission = Color(0.92, 0.98, 1.0)
+	led_strip_mat.emission_energy_multiplier = 3.2
+	led_mi.material_override = led_strip_mat
+	add_child(led_mi); tank_hide_list.append(led_mi)
+
+func _apply_caustics_recursive(node: Node, sway: float, rough: float) -> void:
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		if mi.mesh != null:
+			var sm := ShaderMaterial.new()
+			sm.shader = shader_caustics
+			sm.set_shader_parameter("sway_amount", sway)
+			sm.set_shader_parameter("roughness_val", rough)
+			sm.set_shader_parameter("water_level", water_level)
+			sm.set_shader_parameter("flow_origin", flow_origin)
+			sm.set_shader_parameter("flow_dir", FLOW_DIR.normalized())
+			sm.set_shader_parameter("flow_strength", 1.0 if filter_flow_enabled else 0.15)
+			caustics_mats.append(sm)
+			var original := mi.mesh.surface_get_material(0)
+			if original and original.resource_name.begins_with("Botanical"):
+				sm.set_shader_parameter("botanical", true)
+				sm.set_shader_parameter("facet_blend", 0.0)
+				for i in range(mi.mesh.get_surface_count()):
+					var part := sm
+					if i > 0:
+						part = sm.duplicate()
+						caustics_mats.append(part)
+					part.set_shader_parameter("broad_leaf", "Leaf" in mi.mesh.surface_get_material(i).resource_name)
+					mi.set_surface_override_material(i, part)
+			else:
+				mi.material_override = sm
+	for ch in node.get_children():
+		_apply_caustics_recursive(ch, sway, rough)
+
+func _apply_pipe_glass_recursive(node: Node) -> void:
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		mi.material_override = pipe_glass_mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for ch in node.get_children():
+		_apply_pipe_glass_recursive(ch)
+
+func _apply_vertex_color_std_recursive(node: Node, rough: float) -> void:
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		var sm := StandardMaterial3D.new()
+		sm.vertex_color_use_as_albedo = true
+		sm.roughness = rough
+		sm.metallic = 0.10
+		mi.material_override = sm
+	for ch in node.get_children():
+		_apply_vertex_color_std_recursive(ch, rough)
+
+func _garden_plant(parent: Node3D,index: int,x: float,z: float,size: float) -> void:
+	var plant := (load(Designer.PLANT_ASSETS[index].path) as PackedScene).instantiate() as Node3D
+	plant.position=Vector3(x,.12,z)
+	plant.scale=Vector3.ONE*size
+	plant.set_meta("plant_index",index)
+	parent.add_child(plant)
+
+func _load_aquascape_models() -> void:
+	var lamp_ps: PackedScene = load("res://assets/models/aquarium_lamp.glb")
+	if lamp_ps:
+		var inst := lamp_ps.instantiate() as Node3D
+		lamp=inst
+		equipment.append(inst)
+		_apply_vertex_color_std_recursive(inst, 0.36)
+		add_child(inst); tank_hide_list.append(inst)
+
+	var sand_ps: PackedScene = load("res://assets/models/aquarium_sand.glb")
+	if sand_ps:
+		orig_sand_inst = sand_ps.instantiate() as Node3D
+		_apply_caustics_recursive(orig_sand_inst, 0.0, 0.88)
+		add_child(orig_sand_inst)
+
+	var rocks_ps: PackedScene = load("res://assets/models/aquascape_rocks.glb")
+	if rocks_ps:
+		var inst := rocks_ps.instantiate() as Node3D
+		_apply_caustics_recursive(inst, 0.0, 0.78)
+		add_child(inst); default_scape_list.append(inst)
+
+	var wood_ps: PackedScene = load("res://assets/models/aquascape_driftwood.glb")
+	if wood_ps:
+		var inst := wood_ps.instantiate() as Node3D
+		_apply_caustics_recursive(inst, 0.0, 0.84)
+		add_child(inst); default_scape_list.append(inst)
+
+	var garden := Node3D.new()
+	for i in 9:
+		_garden_plant(garden,0,[-1.33,-.99,-.66,-.29,.06,.42,.79,1.15,1.32][i],-.55,.94+.09*cos(i))
+	for p in [[-1.12,-.02],[-.66,-.04],[-.34,-.26],[-.06,-.18],[.26,-.22],[.58,-.26],[-1.32,.44],[1.30,-.10]]:
+		_garden_plant(garden,4,p[0],p[1],.93)
+	for x in [-.78,.48]:
+		_garden_plant(garden,2,x,-.31,1.02)
+	for p in [[-1.12,.56],[-.78,.48],[-.42,.58],[-.18,.26],[.14,.2],[.34,.56],[.72,.56],[1.12,.6],[-.98,.34],[.42,-.04],[-.54,-.42],[.06,-.5]]:
+		_garden_plant(garden,6,p[0],p[1],.94)
+	for row in [[3,[-.88,-.16,.36,.86],-.56],[1,[-1.16,-.48,.14,1.14],-.44],[5,[-.38,.04,.62],-.40]]:
+		for x in row[1]:
+			_garden_plant(garden,row[0],x,row[2],1.)
+	_apply_caustics_recursive(garden, 0.044, 0.68)
+	add_child(garden)
+	default_scape_list.append(garden)
+
+	var corals_ps: PackedScene = load("res://assets/models/aquascape_corals.glb")
+	if corals_ps:
+		var inst := corals_ps.instantiate() as Node3D
+		_apply_caustics_recursive(inst, 0.0, 0.72)
+		add_child(inst); default_scape_list.append(inst)
+
+	# Sleek external rim-mounted filter housing + translucent glass Lily-Pipe inflow/outflow!
+	var fbody_ps: PackedScene = load("res://assets/models/aquarium_filter_body.glb")
+	if fbody_ps:
+		var inst := fbody_ps.instantiate() as Node3D
+		filter_parts.append(inst)
+		equipment.append(inst)
+		_apply_vertex_color_std_recursive(inst, 0.44)
+		add_child(inst); tank_hide_list.append(inst)
+
+	# Glowing cyan status LED bar on the front of the external filter unit!
+	var led_f := MeshInstance3D.new()
+	var lbm := BoxMesh.new()
+	lbm.size = Vector3(0.115, 0.014, 0.008)
+	led_f.mesh = lbm
+	led_f.position = Vector3(-1.79, 1.24, 0.042)
+	var lf_mat := StandardMaterial3D.new()
+	lf_mat.albedo_color = Color(0.22, 0.94, 1.0)
+	lf_mat.emission_enabled = true
+	lf_mat.emission = Color(0.18, 0.88, 1.0)
+	lf_mat.emission_energy_multiplier = 2.4
+	led_f.material_override = lf_mat
+	filter_parts.append(led_f)
+	add_child(led_f); tank_hide_list.append(led_f)
+
+	pipe_glass_mat = ShaderMaterial.new()
+	pipe_glass_mat.shader = shader_lily_pipe
+	var fpipes_ps: PackedScene = load("res://assets/models/aquarium_filter_pipes.glb")
+	if fpipes_ps:
+		var inst := fpipes_ps.instantiate() as Node3D
+		filter_parts.append(inst)
+		equipment.append(inst)
+		_apply_pipe_glass_recursive(inst)
+		add_child(inst); tank_hide_list.append(inst)
+
+func _build_water_glass_and_rays() -> void:
+	# 1. Crystal-Clear Optical Water Surface FLUSH with inner 28mm Starphire glass walls (ZERO gap!)
+	var water_mi := MeshInstance3D.new()
+	water_mi_node = water_mi
+	var wpm := water_grid
+	wpm.size = Vector2(tank_half_x * 2.0, tank_half_z * 2.0)
+	wpm.subdivide_width = 104
+	wpm.subdivide_depth = 58
+	water_mi.mesh = wpm
+	water_mi.position = Vector3(0.0, water_level, 0.0)
+	water_mat = ShaderMaterial.new()
+	water_mat.shader = shader_water
+	water_mat.set_shader_parameter("flow_origin", Vector2(flow_origin.x, flow_origin.z))
+	water_mat.set_shader_parameter("flow_dir", Vector2(FLOW_DIR.x, FLOW_DIR.z).normalized())
+	water_mat.set_shader_parameter("flow_strength", 1.0 if filter_flow_enabled else 0.15)
+	water_mi.material_override = water_mat
+	water_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(water_mi); rect_water_nodes.append(water_mi)
+
+	# 2. Invisible placeholder kept at alpha=0 so FogVolume handles volumetric scattering cleanly with NO box edge!
+	var vol_mi := MeshInstance3D.new()
+	var vbm := volume_box
+	vbm.size = Vector3(tank_half_x * 2.0, water_level, tank_half_z * 2.0)
+	vol_mi.mesh = vbm
+	vol_mi.position = Vector3(0.0, water_level * 0.5, 0.0)
+	volume_mat = StandardMaterial3D.new()
+	volume_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	volume_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	volume_mat.albedo_color = Color(0.10, 0.56, 0.70, 0.0)
+	vol_mi.material_override = volume_mat
+	vol_mi.visible = false
+	vol_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(vol_mi)
+
+	# 3. REAL 3D THICK SOLID STARPHIRE GLASS TANK WALLS (28mm physical thickness!)
+	#    Each glass wall has BOTH outer & inner crystal faces AND physical 28mm solid cut-glass
+	#    jade-teal edges at the top rim, 4 vertical mitered corners, and tank base!
+	
+	glass_pane_mat = ShaderMaterial.new()
+	glass_pane_mat.shader = shader_glass
+	glass_pane_mat.render_priority = 2
+	glass_pane_mat.set_shader_parameter("is_cut_edge", 0.0)
+
+	glass_edge_mat = ShaderMaterial.new()
+	glass_edge_mat.shader = shader_glass
+	glass_edge_mat.render_priority = 3
+	glass_edge_mat.set_shader_parameter("is_cut_edge", 1.0)
+
+	_layout_glass()
+	# Continuous backing beneath the sand, including uncovered areas of custom beds.
+	# The exposed glass edge strips surround this opaque, slate-backed core.
+	var base := MeshInstance3D.new()
+	base.name = "TankBase"
+	base.mesh = tank_slab
+	base.position.y = 0.011
+	var backing := StandardMaterial3D.new()
+	backing.albedo_color = Color(0.075, 0.105, 0.11)
+	backing.roughness = 0.65
+	base.material_override = backing
+	add_child(base)
+	rect_glass_nodes.append(base)
+
+	# 4. Physically-Grounded Local Volumetric Water Scattering (replaces artificial striped quad sheets!)
+	water_fog_vol = FogVolume.new()
+	water_fog_vol.shape = RenderingServer.FOG_VOLUME_SHAPE_BOX
+	water_fog_vol.size = Vector3(tank_half_x * 2.0 - 0.04, water_level - 0.05, tank_half_z * 2.0 - 0.04)
+	water_fog_vol.position = Vector3(0.0, water_level * 0.5, 0.0)
+	water_fog_mat = FogMaterial.new()
+	water_fog_mat.density = 0.13
+	water_fog_mat.albedo = Color(0.28, 0.78, 0.88)
+	water_fog_mat.emission = Color(0.012, 0.052, 0.075)
+	water_fog_mat.height_falloff = 0.58
+	water_fog_mat.edge_fade = 0.12
+	water_fog_vol.material = water_fog_mat
+	add_child(water_fog_vol); rect_water_nodes.append(water_fog_vol)
+
+func _layout_glass() -> void:
+	var gt := GLASS_THICKNESS
+	tank_slab.size=Vector3(2.*tank_half_x-.004,.021,2.*tank_half_z-.004)
+	# Outer & inner crystal glass faces (creates genuine double-wall glass parallax when orbiting!)
+	var hx_in := tank_half_x
+	var hx_out := tank_half_x + gt
+	var hz_in := tank_half_z
+	var hz_out := tank_half_z + gt
+	var panes := [
+		# Front outer & inner
+		{"size": Vector2(hx_out * 2.0, tank_height), "pos": Vector3(0.0, tank_height * 0.5,  hz_out), "rot": Vector3(0, 0, 0)},
+		{"size": Vector2(hx_in  * 2.0, tank_height), "pos": Vector3(0.0, tank_height * 0.5,  hz_in),  "rot": Vector3(0, 180, 0)},
+		# Back outer & inner
+		{"size": Vector2(hx_out * 2.0, tank_height), "pos": Vector3(0.0, tank_height * 0.5, -hz_out), "rot": Vector3(0, 180, 0)},
+		{"size": Vector2(hx_in  * 2.0, tank_height), "pos": Vector3(0.0, tank_height * 0.5, -hz_in),  "rot": Vector3(0, 0, 0)},
+		# Right outer & inner
+		{"size": Vector2(hz_out * 2.0, tank_height), "pos": Vector3( hx_out, tank_height * 0.5, 0.0), "rot": Vector3(0, 90, 0)},
+		{"size": Vector2(hz_in  * 2.0, tank_height), "pos": Vector3( hx_in,  tank_height * 0.5, 0.0), "rot": Vector3(0, -90, 0)},
+		# Left outer & inner
+		{"size": Vector2(hz_out * 2.0, tank_height), "pos": Vector3(-hx_out, tank_height * 0.5, 0.0), "rot": Vector3(0, -90, 0)},
+		{"size": Vector2(hz_in  * 2.0, tank_height), "pos": Vector3(-hx_in,  tank_height * 0.5, 0.0), "rot": Vector3(0, 90, 0)},
+	]
+	for i in panes.size():
+		if i==panes_mesh.size():
+			var part:=MeshInstance3D.new()
+			part.mesh=QuadMesh.new()
+			part.material_override=glass_pane_mat
+			part.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(part)
+			rect_glass_nodes.append(part)
+			panes_mesh.append(part)
+		(panes_mesh[i].mesh as QuadMesh).size=panes[i].size
+		panes_mesh[i].position=panes[i].pos
+		panes_mesh[i].rotation_degrees=panes[i].rot
+
+	# Physical 28mm Solid Cut-Glass Edges (4 top rim thickness strips + 4 vertical thick glass corners + 4 bottom slab edges!)
+	var rim_strips := [
+		# Top 28mm cut-glass rim (clearly visible green-aqua glass thickness from above & 3/4!)
+		{"size": Vector3(hx_out * 2.0, 0.010, gt), "pos": Vector3(0.0, tank_height,  hz_in + gt * 0.5)},
+		{"size": Vector3(hx_out * 2.0, 0.010, gt), "pos": Vector3(0.0, tank_height, -hz_in - gt * 0.5)},
+		{"size": Vector3(gt, 0.010, hz_in * 2.0),  "pos": Vector3( hx_in + gt * 0.5, tank_height, 0.0)},
+		{"size": Vector3(gt, 0.010, hz_in * 2.0),  "pos": Vector3(-hx_in - gt * 0.5, tank_height, 0.0)},
+		# Four 28mm × 28mm vertical mitered thick glass corner columns!
+		{"size": Vector3(gt, tank_height, gt), "pos": Vector3( hx_in + gt * 0.5, tank_height * 0.5,  hz_in + gt * 0.5)},
+		{"size": Vector3(gt, tank_height, gt), "pos": Vector3(-hx_in - gt * 0.5, tank_height * 0.5,  hz_in + gt * 0.5)},
+		{"size": Vector3(gt, tank_height, gt), "pos": Vector3( hx_in + gt * 0.5, tank_height * 0.5, -hz_in - gt * 0.5)},
+		{"size": Vector3(gt, tank_height, gt), "pos": Vector3(-hx_in - gt * 0.5, tank_height * 0.5, -hz_in - gt * 0.5)},
+		# Bottom 22mm thick glass base slab rim resting on dark slate mat
+		{"size": Vector3(hx_out * 2.0, 0.022, gt), "pos": Vector3(0.0, 0.011,  hz_in + gt * 0.5)},
+		{"size": Vector3(hx_out * 2.0, 0.022, gt), "pos": Vector3(0.0, 0.011, -hz_in - gt * 0.5)},
+		{"size": Vector3(gt, 0.022, hz_in * 2.0),  "pos": Vector3( hx_in + gt * 0.5, 0.011, 0.0)},
+		{"size": Vector3(gt, 0.022, hz_in * 2.0),  "pos": Vector3(-hx_in - gt * 0.5, 0.011, 0.0)},
+	]
+	for i in rim_strips.size():
+		if i==rims_mesh.size():
+			var part:=MeshInstance3D.new()
+			part.mesh=BoxMesh.new()
+			part.material_override=glass_edge_mat
+			part.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(part)
+			rect_glass_nodes.append(part)
+			rims_mesh.append(part)
+		(rims_mesh[i].mesh as BoxMesh).size=rim_strips[i].size
+		rims_mesh[i].position=rim_strips[i].pos
+
+func _fit_tank_to_sand() -> void:
+	var half := Vector2(designer.sand.sand_w,designer.sand.sand_d)*.5
+	var target_h := clampf(designer.tank_h, 0.65, 1.65)
+	var previous := Vector2(tank_half_x,tank_half_z)
+	var prev_h := tank_height
+	if half.is_equal_approx(previous) and is_equal_approx(target_h, prev_h): return
+	tank_half_x=half.x
+	tank_half_z=half.y
+	tank_height=target_h
+	water_level=maxf(0.45, tank_height - 0.13)
+	_layout_glass()
+	water_grid.size=half*2.
+	if water_mi_node:
+		water_mi_node.position.y=water_level
+	volume_box.size=Vector3(half.x*2.,water_level,half.y*2.)
+	water_fog_vol.size=Vector3(half.x*2.-.04,maxf(.10,water_level-.05),half.y*2.-.04)
+	water_fog_vol.position.y=water_level*.5
+	water_mat.set_shader_parameter("tank_half",half)
+	table_mat.set_shader_parameter("tank_half",half)
+	table_half=Vector2(2.37,1.32).max(half+Vector2(.08,.08))
+	for room in room_models:
+		var pad:=room.find_child("Leveling mat",true,false) as Node3D
+		var top:=room.find_child("AquariumTop",true,false) as Node3D
+		if pad: pad.scale=Vector3((half.x+.045)/1.645,1.,(half.y+.045)/.895)
+		if top: top.scale=Vector3(table_half.x/2.37,1.,table_half.y/1.32)
+
+	# The housing and rear arms share a single Blender mesh.
+	var ratio := half/DEFAULT_HALF
+	var dh := tank_height - DEFAULT_HEIGHT
+	if lamp:
+		lamp.scale=Vector3(ratio.x,1.,ratio.y)
+		lamp.position.y=dh
+	if led_mi_node:
+		led_mi_node.position.y=1.782+dh
+	lamp_strip.size=Vector3(2.70*ratio.x,.018,.11*ratio.y)
+	spot_l.position.x=-.72*ratio.x
+	spot_r.position.x=.72*ratio.x
+	spot_l.position.y=1.75+dh
+	spot_r.position.y=1.75+dh
+	spot_l.spot_angle=clampf(64.+(maxf(ratio.x,ratio.y)-1.)*12.,58.,75.)
+	spot_r.spot_angle=spot_l.spot_angle
+
+	# Keep the pipe assembly rigid and move the outlet, current and bubbles together.
+	var new_lily_offset := Vector3(DEFAULT_HALF.x-half.x, dh, maxf(0.,.70-half.y))
+	for part in filter_parts:
+		part.position+=new_lily_offset-lily_offset
+	lily_offset=new_lily_offset
+	obstacles[6].pos=Vector3(-1.44,clampf(.85+dh,.25,water_level-.10),-.52)+Vector3(new_lily_offset.x,0.,new_lily_offset.z)
+	_sync_filter_params()
+	if not designer.active:
+		for mat in caustics_mats:
+			mat.set_shader_parameter("water_level", water_level)
+	for bubble in jet_bubbles: _reset_jet_bubble(bubble)
+	var factor:=Vector3(half.x/previous.x,1.,half.y/previous.y)
+	for bubble in bubbles:
+		bubble.origin*=factor
+		bubble.pos*=factor
+	for fish in fishes:
+		for key in ["pos","home","zone_min","zone_max","target"]:
+			fish[key]*=factor
+			fish[key].y=clampf(fish[key].y, 0.22, water_level - 0.12)
+		fish.node.position=fish.pos
+	var old_zoom := maxf(1.,maxf(previous.x/DEFAULT_HALF.x,previous.y/DEFAULT_HALF.y))
+	var new_zoom := maxf(1.,maxf(ratio.x,ratio.y))
+	cam_dist=clampf(cam_dist*new_zoom/old_zoom,1.55,12.)
+
+func _build_bubbles() -> void:
+	# Optical hollow micro-bubble shader + GPU MultiMeshInstance3D (ultra-fine realistic mist & airstone curtain!)
+	var b_mesh := SphereMesh.new()
+	b_mesh.radial_segments = 12
+	b_mesh.rings = 8
+	b_mesh.radius = 1.0  # Scaled per-instance to realistic 2.8mm–7.5mm!
+	b_mesh.height = 2.0
+	var b_mat := ShaderMaterial.new()
+	b_mat.shader = shader_bubble
+
+	# 1. Delicate Fine Airstone Curtain (80 tiny rising Fresnel air bubbles in two slender ribbons)
+	var air_count := 80
+	mm_airstone = MultiMesh.new()
+	mm_airstone.transform_format = MultiMesh.TRANSFORM_3D
+	mm_airstone.use_colors = true
+	mm_airstone.instance_count = air_count
+	mm_airstone.mesh = b_mesh
+	var mmi_air := MultiMeshInstance3D.new()
+	mmi_air.multimesh = mm_airstone
+	mmi_air.material_override = b_mat
+	mmi_air.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mmi_air); tank_hide_list.append(mmi_air)
+
+	for i in range(air_count):
+		var base_origin := Vector3(-1.00, 0.16, -0.34) if i < 52 else Vector3(0.95, 0.16, -0.22)
+		var start_y := rng.randf_range(0.16, water_level - 0.02)
+		var r_sz := rng.randf_range(0.0028, 0.0068)
+		var pos := Vector3(base_origin.x + rng.randf_range(-0.075, 0.075), start_y, base_origin.z + rng.randf_range(-0.065, 0.065))
+		bubbles.append({
+			"pos": pos,
+			"origin": base_origin,
+			"speed": rng.randf_range(0.20, 0.42),
+			"phase": rng.randf_range(0.0, TAU),
+			"radius": r_sz,
+			"wobble": rng.randf_range(0.014, 0.036),
+		})
+
+	# 2. Silky Lily-Pipe Outflow Micro-Bubble Mist (210 tiny translucent bubbles dispersing from trumpet bell!)
+	var jet_count := 210
+	mm_jet = MultiMesh.new()
+	mm_jet.transform_format = MultiMesh.TRANSFORM_3D
+	mm_jet.use_colors = true
+	mm_jet.instance_count = jet_count
+	mm_jet.mesh = b_mesh
+	var mmi_jet := MultiMeshInstance3D.new()
+	mmi_jet.multimesh = mm_jet
+	mmi_jet.material_override = b_mat
+	mmi_jet.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mmi_jet); tank_hide_list.append(mmi_jet)
+
+	for i in range(jet_count):
+		# Skew size distribution: mostly ultra-tiny mist (2.2–4.2mm), occasional larger micro-bubble (up to 6.5mm)
+		var u := rng.randf()
+		var r_sz := 0.0022 + u * u * 0.0044
+		var jb := {
+			"pos": flow_origin,
+			"vel": FLOW_DIR.normalized(),
+			"age": rng.randf_range(0.0, 2.4),
+			"life": rng.randf_range(1.4, 3.0),
+			"spread": Vector3(rng.randf_range(-0.16, 0.16), rng.randf_range(-0.22, 0.05), rng.randf_range(-0.24, 0.24)),
+			"phase": rng.randf_range(0.0, TAU),
+			"radius": r_sz,
+		}
+		jet_bubbles.append(jb)
+		_reset_jet_bubble(jb, float(jb["age"]))
+
+func _setup_fish_materials(node: Node, freq: float, amp: float, phase: float, base_emit: float) -> void:
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		if mi.mesh != null:
+			for s in range(mi.mesh.get_surface_count()):
+				var orig_m := mi.mesh.surface_get_material(s)
+				var mname := orig_m.resource_name if orig_m != null else ""
+				var sm := ShaderMaterial.new()
+				sm.shader = shader_fish
+				if mname.begins_with("DetailSkin_") and orig_m is BaseMaterial3D:
+					var skin := (orig_m as BaseMaterial3D).albedo_texture
+					if skin:
+						sm.set_shader_parameter("skin", skin)
+						sm.set_shader_parameter("patterned", true)
+				sm.set_shader_parameter("detailed", mname.begins_with("Detail"))
+				sm.set_shader_parameter("fin", "DetailFin" in mname)
+				sm.set_shader_parameter("eye", "DetailEye" in mname)
+				sm.set_shader_parameter("swim_freq", freq)
+				sm.set_shader_parameter("swim_amp", amp)
+				sm.set_shader_parameter("phase_offset", phase)
+				if "Neon" in mname:
+					sm.set_shader_parameter("emissive_boost", 1.15)
+					sm.set_shader_parameter("roughness_val", 0.25)
+				elif "Eye" in mname:
+					sm.set_shader_parameter("emissive_boost", 0.0)
+					sm.set_shader_parameter("roughness_val", 0.06)
+				elif "Fin" in mname:
+					sm.set_shader_parameter("emissive_boost", base_emit + 0.12)
+					sm.set_shader_parameter("roughness_val", 0.34)
+				else:
+					sm.set_shader_parameter("emissive_boost", base_emit)
+					sm.set_shader_parameter("roughness_val", 0.42)
+				fish_mats.append(sm)
+				mi.set_surface_override_material(s, sm)
+	for ch in node.get_children():
+		_setup_fish_materials(ch, freq, amp, phase, base_emit)
+
+func _spawn_fish_one(species: String, ps: PackedScene, pos: Vector3, sc: float, speed: float, freq: float, amp: float, zone_min: Vector3, zone_max: Vector3, base_emit: float) -> void:
+	var pivot := Node3D.new()
+	var inst := ps.instantiate()
+	var phase := rng.randf_range(0.0, TAU)
+	_setup_fish_materials(inst, freq, amp, phase, base_emit)
+	pivot.add_child(inst)
+	pivot.position = pos
+	pivot.scale = Vector3.ONE * sc
+	add_child(pivot); tank_hide_list.append(pivot)
+
+	var dir := Vector3(rng.randf_range(-1.0, 1.0), rng.randf_range(-0.15, 0.15), rng.randf_range(-1.0, 1.0)).normalized()
+	fishes.append({
+		"species": species,
+		"node": pivot,
+		"pos": pos,
+		"vel": dir * speed,
+		"base_speed": speed,
+		"zone_min": zone_min,
+		"zone_max": zone_max,
+		"target": Vector3(rng.randf_range(zone_min.x, zone_max.x), rng.randf_range(zone_min.y, zone_max.y), rng.randf_range(zone_min.z, zone_max.z)),
+		"retarget_t": rng.randf_range(1.5, 4.5),
+		"roll": 0.0,
+		"home": pos,
+		"swim_phase": rng.randf_range(0.0, TAU),
+		"speed_var": rng.randf_range(0.90, 1.12),
+		"pause_t": rng.randf_range(0.0, 2.5),
+	})
+	fish_ai.init_fish(fishes.back())
+
+func _spawn_all_fish() -> void:
+	var ps_clown: PackedScene  = load("res://assets/models/detail_clownfish.glb")
+	var ps_betta: PackedScene  = load("res://assets/models/detail_betta.glb")
+	var ps_gold: PackedScene   = load("res://assets/models/detail_goldfish.glb")
+	var ps_tetra: PackedScene  = load("res://assets/models/detail_neontetra.glb")
+	var ps_angel: PackedScene  = load("res://assets/models/detail_angelfish.glb")
+	var ps_guppy: PackedScene  = load("res://assets/models/detail_guppy.glb")
+	var ps_btang: PackedScene  = load("res://assets/models/detail_bluetang.glb")
+	var ps_discus: PackedScene = load("res://assets/models/detail_discus.glb")
+	var ps_koi: PackedScene    = load("res://assets/models/detail_koicarp.glb")
+	var ps_ytang: PackedScene  = load("res://assets/models/detail_yellowtang.glb")
+
+	# Realistic Delicate Nano-Aquarium Scale! (Makes the thick-glass nature tank feel grand & peaceful!)
+	# 1. Eight Delicate Fancy Sunset Guppies (孔雀鱼) fluttering gracefully in upper-mid sunlit water!
+	if ps_guppy:
+		for i in range(8):
+			var gp := Vector3(rng.randf_range(-0.95, 0.95), rng.randf_range(0.68, 1.12), rng.randf_range(-0.38, 0.42))
+			_spawn_fish_one("guppy", ps_guppy, gp, rng.randf_range(0.145, 0.175),
+				rng.randf_range(0.28, 0.36), rng.randf_range(7.8, 9.6), 0.095,
+				Vector3(-1.25, 0.52, -0.54), Vector3(1.25, 1.18, 0.56), 0.12)
+
+	# 2. Fourteen Tiny Shimmering Schooling Neon Tetras (霓虹灯鱼) moving in a graceful shoal!
+	if ps_tetra:
+		for i in range(14):
+			var off := Vector3(rng.randf_range(-0.38, 0.38), rng.randf_range(-0.15, 0.15), rng.randf_range(-0.22, 0.22))
+			_spawn_fish_one("tetra", ps_tetra, Vector3(-0.12, 0.78, 0.12) + off, rng.randf_range(0.115, 0.135),
+				rng.randf_range(0.42, 0.52), rng.randf_range(10.0, 12.2), 0.082,
+				Vector3(-1.35, 0.36, -0.60), Vector3(1.35, 1.18, 0.62), 0.14)
+
+	# 3. Three Nano Clownfish (小丑鱼) hovering playfully around their right coral anemone home!
+	if ps_clown:
+		_spawn_fish_one("clownfish", ps_clown, Vector3(0.90, 0.48, 0.18), 0.19, 0.25, 7.6, 0.085,
+			Vector3(0.68, 0.30, -0.10), Vector3(1.24, 0.68, 0.46), 0.06)
+		_spawn_fish_one("clownfish", ps_clown, Vector3(1.06, 0.44, 0.28), 0.16, 0.27, 8.2, 0.085,
+			Vector3(0.70, 0.28, -0.08), Vector3(1.26, 0.64, 0.48), 0.06)
+		_spawn_fish_one("clownfish", ps_clown, Vector3(0.82, 0.54, 0.04), 0.14, 0.28, 8.6, 0.082,
+			Vector3(0.64, 0.32, -0.14), Vector3(1.20, 0.70, 0.42), 0.06)
+
+	# 4. Two Small Pearl Angelfish (神仙燕鱼) gliding majestically near the bonsai driftwood!
+	if ps_angel:
+		_spawn_fish_one("angelfish", ps_angel, Vector3(-0.56, 0.84, 0.06), 0.23, 0.19, 4.6, 0.072,
+			Vector3(-1.26, 0.50, -0.48), Vector3(0.75, 1.04, 0.52), 0.05)
+		_spawn_fish_one("angelfish", ps_angel, Vector3(-0.88, 0.72, 0.28), 0.20, 0.21, 5.0, 0.072,
+			Vector3(-1.26, 0.48, -0.48), Vector3(0.85, 1.05, 0.54), 0.05)
+
+	# 5. Two Small Ryukin Goldfish (琉金金鱼) & One Elegant Moon Betta (月光斗鱼)
+	if ps_gold:
+		_spawn_fish_one("goldfish", ps_gold, Vector3(-0.28, 0.88, 0.24), 0.20, 0.23, 5.8, 0.088,
+			Vector3(-1.22, 0.42, -0.48), Vector3(1.15, 1.12, 0.56), 0.08)
+		_spawn_fish_one("goldfish", ps_gold, Vector3(0.32, 0.70, -0.20), 0.17, 0.25, 6.2, 0.088,
+			Vector3(-1.18, 0.40, -0.52), Vector3(1.18, 1.10, 0.54), 0.08)
+	if ps_betta:
+		_spawn_fish_one("betta", ps_betta, Vector3(0.06, 0.84, 0.08), 0.23, 0.21, 5.0, 0.095,
+			Vector3(-0.90, 0.46, -0.45), Vector3(0.85, 1.12, 0.50), 0.14)
+
+	# 6. Tangs, discus and koi
+	if ps_btang:
+		_spawn_fish_one("bluetang", ps_btang, Vector3(0.55, 0.72, 0.18), 0.20, 0.34, 8.0, 0.085,
+			Vector3(-0.45, 0.36, -0.45), Vector3(1.26, 1.02, 0.54), 0.08)
+		_spawn_fish_one("bluetang", ps_btang, Vector3(0.78, 0.62, -0.10), 0.17, 0.36, 8.6, 0.085,
+			Vector3(-0.35, 0.34, -0.48), Vector3(1.28, 0.98, 0.52), 0.08)
+	if ps_ytang:
+		_spawn_fish_one("yellowtang", ps_ytang, Vector3(0.32, 0.58, 0.26), 0.18, 0.32, 7.8, 0.082,
+			Vector3(-0.55, 0.34, -0.45), Vector3(1.22, 0.96, 0.54), 0.10)
+		_spawn_fish_one("yellowtang", ps_ytang, Vector3(0.92, 0.78, 0.12), 0.16, 0.34, 8.4, 0.082,
+			Vector3(-0.40, 0.36, -0.42), Vector3(1.25, 1.04, 0.50), 0.10)
+	if ps_discus:
+		_spawn_fish_one("discus", ps_discus, Vector3(-0.22, 0.68, -0.05), 0.22, 0.17, 4.4, 0.068,
+			Vector3(-1.12, 0.48, -0.40), Vector3(0.62, 0.96, 0.44), 0.08)
+		_spawn_fish_one("discus", ps_discus, Vector3(-0.44, 0.78, 0.12), 0.19, 0.18, 4.6, 0.068,
+			Vector3(-1.12, 0.48, -0.40), Vector3(0.62, 0.96, 0.44), 0.08)
+	if ps_koi:
+		_spawn_fish_one("koicarp", ps_koi, Vector3(-0.68, 0.94, -0.14), 0.24, 0.22, 5.2, 0.090,
+			Vector3(-1.26, 0.56, -0.48), Vector3(1.18, 1.14, 0.48), 0.06)
+		_spawn_fish_one("koicarp", ps_koi, Vector3(0.24, 1.00, 0.04), 0.21, 0.23, 5.5, 0.090,
+			Vector3(-1.22, 0.56, -0.48), Vector3(1.22, 1.14, 0.48), 0.06)
+
+	for entry in Collection.ENTRIES:
+		var home: Vector3 = entry[2]
+		var radius := Vector3(.46,.13,.32)
+		_spawn_fish_one(entry[0], Collection.model(entry[0]), home, entry[3], entry[4], entry[5], entry[6],
+			(home-radius).max(Vector3(-1.24,.27,-.48)), (home+radius).min(Vector3(1.24,1.02,.54)), .055)
+		fishes.back()["patrol"] = true
+
+	# 7. Procedural freshwater ornamental fish pack (斑马鱼 / 红鼻剪刀 / 熊猫鼠鱼 / 珍珠马甲)
+	var fw_spawns := [
+		["danio", 4, Vector3(-0.35, 0.94, 0.08), Vector3(-1.25, 0.56, -0.52), Vector3(1.25, 1.16, 0.52)],
+		["rummynose", 4, Vector3(-0.55, 0.72, -0.05), Vector3(-1.30, 0.40, -0.54), Vector3(1.28, 1.12, 0.54)],
+		["corydoras", 3, Vector3(-0.48, 0.24, 0.16), Vector3(-1.25, 0.18, -0.48), Vector3(1.15, 0.36, 0.48)],
+		["gourami", 2, Vector3(0.18, 0.88, -0.10), Vector3(-1.05, 0.54, -0.46), Vector3(1.05, 1.12, 0.48)],
+	]
+	for spec in fw_spawns:
+		var fid: String = spec[0]
+		var entry: Dictionary = FreshwaterPack.get_entry(fid)
+		var count: int = int(spec[1])
+		var center: Vector3 = spec[2]
+		for _k in range(count):
+			var off := Vector3(rng.randf_range(-0.28, 0.28), rng.randf_range(-0.08, 0.08), rng.randf_range(-0.18, 0.18))
+			_spawn_procedural_fish(fid, center + off, float(entry["body_len"]), float(entry["speed"]),
+				float(entry["swim_freq"]), float(entry["swim_amp"]), spec[3], spec[4], float(entry["base_emit"]))
+
+	var species_set := {}
+	for fish in fishes:
+		species_set[fish["species"]] = true
+	school_description = "%d 物种 %d 尾鱼群 · 虾蟹螺生态" % [species_set.size(), fishes.size()]
+
+func _spawn_procedural_fish(species: String, pos: Vector3, sc: float, speed: float, freq: float, amp: float, zone_min: Vector3, zone_max: Vector3, base_emit: float) -> void:
+	var pivot := Node3D.new()
+	var inst := FreshwaterPack.build(species, detailed_fish)
+	var phase := rng.randf_range(0.0, TAU)
+	_setup_fish_materials(inst, freq, amp, phase, base_emit)
+	pivot.add_child(inst)
+	pivot.position = pos
+	pivot.scale = Vector3.ONE * sc
+	add_child(pivot); tank_hide_list.append(pivot)
+	freshwater_nodes.append(inst)
+
+	var dir := Vector3(rng.randf_range(-1.0, 1.0), rng.randf_range(-0.12, 0.12), rng.randf_range(-1.0, 1.0)).normalized()
+	fishes.append({
+		"species": species,
+		"node": pivot,
+		"pos": pos,
+		"vel": dir * speed,
+		"base_speed": speed,
+		"zone_min": zone_min,
+		"zone_max": zone_max,
+		"target": Vector3(rng.randf_range(zone_min.x, zone_max.x), rng.randf_range(zone_min.y, zone_max.y), rng.randf_range(zone_min.z, zone_max.z)),
+		"retarget_t": rng.randf_range(1.5, 4.5),
+		"roll": 0.0,
+		"home": pos,
+		"swim_phase": rng.randf_range(0.0, TAU),
+		"speed_var": rng.randf_range(0.90, 1.12),
+		"pause_t": rng.randf_range(0.0, 2.5),
+	})
+	fish_ai.init_fish(fishes.back())
+
+func _build_camera() -> void:
+	cam_pivot = Node3D.new()
+	cam_pivot.position = cam_target
+	add_child(cam_pivot)
+
+	camera = Camera3D.new()
+	camera.fov = 38.0
+	camera.near = 0.05
+	camera.far = 80.0
+	cam_pivot.add_child(camera)
+	_update_camera_transform()
+
+func _update_camera_transform() -> void:
+	cam_pivot.position = cam_target
+	cam_pivot.rotation = Vector3(cam_pitch, cam_yaw, 0.0)
+	var distance := cam_dist
+	if designer == null or not designer.active:
+		# Keep the near plane outside the glass and left filter.
+		# Preserve the requested zoom so rotating back restores it.
+		var ray := cam_pivot.basis.z
+		var clearance := camera.near * 2.0
+		var left := -1.95 - clearance
+		var right := tank_half_x + GLASS_THICKNESS + clearance
+		var depth := tank_half_z + GLASS_THICKNESS + clearance
+		var edge_x := right if ray.x > 0 else left
+		var edge_z := depth if ray.z > 0 else -depth
+		var tx := (edge_x - cam_target.x) / ray.x if absf(ray.x) > 0.00001 else INF
+		var tz := (edge_z - cam_target.z) / ray.z if absf(ray.z) > 0.00001 else INF
+		var ty := (tank_height + clearance - cam_target.y) / ray.y if ray.y > 0.00001 else INF
+		var limit := minf(tx, minf(ty, tz))
+		distance = maxf(distance, limit)
+		# At close range keep the sand in view instead of aiming through the stand.
+		if ray.y < 0.0:
+			var offset := ray * distance
+			var lift := maxf(0.12 - cam_target.y - offset.y, 0.0)
+			# The new table extends beyond the tank on all four sides.
+			var pos := cam_target + offset
+			var beyond := maxf(absf(pos.x) - table_half.x, absf(pos.z) - table_half.y)
+			offset.y += lift * (1.0 - smoothstep(0.12, 0.82, beyond))
+			cam_pivot.rotation.x = -asin(offset.normalized().y)
+			distance = offset.length()
+	camera.position = Vector3(0.0, 0.0, distance)
+	if designer != null and designer.active:
+		# Center the workbench within the part of the screen left for 3D editing.
+		var rect := get_viewport().get_visible_rect().size
+		var scale_per_pixel := 2.0 * distance * tan(deg_to_rad(camera.fov * 0.5)) / maxf(1.0, rect.y)
+		camera.position.x = Designer.PANEL_WIDTH * 0.5 * scale_per_pixel
+		camera.position.y = Designer.HEADER_HEIGHT * 0.5 * scale_per_pixel
+
+func _build_ui() -> void:
+	var canvas := CanvasLayer.new()
+	ui_canvas = canvas
+	add_child(canvas)
+
+	hud_root = Control.new()
+	hud_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	hud_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	canvas.add_child(hud_root)
+
+	# Top-left minimal frosted badge
+	var top_panel := PanelContainer.new()
+	top_panel.position = Vector2(20, 18)
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.06, 0.10, 0.15, 0.68)
+	sb.border_color = Color(0.45, 0.90, 1.0, 0.28)
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(12)
+	sb.content_margin_left = 14; sb.content_margin_right = 14
+	sb.content_margin_top = 8; sb.content_margin_bottom = 8
+	top_panel.add_theme_stylebox_override("panel", sb)
+	hud_root.add_child(top_panel)
+
+	var vbox := VBoxContainer.new()
+	top_panel.add_child(vbox)
+	var title := Label.new()
+	title.text = "琉璃生态缸 · Aquarium"
+	title.add_theme_font_size_override("font_size", 16)
+	title.add_theme_color_override("font_color", Color(0.92, 0.97, 1.0))
+	vbox.add_child(title)
+
+	mood_label = Label.new()
+	mood_label.text = "30 尾微缩生态鱼群 · 过滤水流循环 · 体积柔光散射"
+	mood_label.add_theme_font_size_override("font_size", 12)
+	mood_label.add_theme_color_override("font_color", Color(0.62, 0.84, 0.92))
+	vbox.add_child(mood_label)
+
+	# Bottom-center lighting & feeding control dock
+	var dock_panel := PanelContainer.new()
+	dock_panel.anchor_left = 0.5; dock_panel.anchor_right = 0.5
+	dock_panel.anchor_top = 1.0; dock_panel.anchor_bottom = 1.0
+	dock_panel.offset_left = -415; dock_panel.offset_right = 415
+	dock_panel.offset_top = -64; dock_panel.offset_bottom = -16
+	dock_panel.add_theme_stylebox_override("panel", sb)
+	hud_root.add_child(dock_panel)
+
+	var hbox := HBoxContainer.new()
+	hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	hbox.add_theme_constant_override("separation", 10)
+	dock_panel.add_child(hbox)
+
+	var moods := ["1 清透日光", "2 暖金暮光", "3 深海荧光"]
+	for i in range(moods.size()):
+		var btn := Button.new()
+		btn.text = moods[i]
+		var idx := i
+		btn.pressed.connect(func(): _apply_mood(idx))
+		hbox.add_child(btn)
+		mood_buttons.append(btn)
+
+	filter_btn = Button.new()
+	filter_btn.text = "🌊 过滤水流: 强 (F)"
+	filter_btn.pressed.connect(_toggle_filter_flow)
+	hbox.add_child(filter_btn)
+
+	var feed_btn := Button.new()
+	feed_btn.text = "✨ 投喂鱼食 (Space)"
+	feed_btn.pressed.connect(_drop_food_pellets)
+	hbox.add_child(feed_btn)
+
+	tide_btn = Button.new()
+	tide_btn.text = "🌊 落水测试 ↓"
+	tide_btn.visible = false
+	tide_btn.pressed.connect(_toggle_tidal_test)
+	hbox.add_child(tide_btn)
+
+	# Primary navigation is separate from the lighting and feeding controls.
+	dock_panel.offset_left = -332
+	dock_panel.offset_right = 332
+	var nav := PanelContainer.new()
+	hud_root.add_child(nav)
+	nav.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	nav.offset_left = -442
+	nav.offset_right = -20
+	nav.offset_top = 18
+	nav.add_theme_stylebox_override("panel", sb)
+	var actions := HBoxContainer.new()
+	actions.add_theme_constant_override("separation", 8)
+	nav.add_child(actions)
+	designer = Designer.new()
+	designer.styles = styles
+	designer.generator.styles = styles
+	styles.add_button(actions,designer.generator)
+	design_btn = designer.generator._button(actions, "造景编辑   Tab", _toggle_design_mode)
+	generator_btn = designer.generator._button(actions, "程序化生成   G", _open_generator, true)
+	for button in [design_btn, generator_btn]:
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		button.focus_mode = Control.FOCUS_NONE
+	add_child(designer)
+	designer.apply_requested.connect(_toggle_design_mode)
+	designer.plant_created.connect(_apply_caustics_recursive)
+	styles.changed.connect(_apply_style)
+	designer.setup(self, shader_caustics, orig_sand_inst, ui_canvas, tank_hide_list, default_scape_list)
+	for group in default_scape_list:
+		if "rocks" in group.scene_file_path:
+			for rock in group.get_children():
+				var form := Designer.Template.ROCK_IDS.find(str(rock.name))
+				if form<0: continue
+				var preset := Designer.Template.new()
+				preset.rock_form=form
+				preset.rock_variation=0.
+				preset.rock_yaw=fposmod(rock.rotation.y,TAU)
+				designer.register_preset(rock,1,preset,Designer.Template.ROCK_NAMES[form])
+				obstacles[[4,1,0,2,3][form]].node=rock
+		elif "driftwood" in group.scene_file_path:
+			designer.register_preset(group,2,null,"沉木组合",Vector3(-1.08,.1,-.26))
+			obstacles[5].node=group
+		elif "corals" in group.scene_file_path:
+			designer.register_preset(group,3,null,"珊瑚组合",Vector3(.95,.12,.1))
+		else:
+			for plant in group.get_children():
+				var preset := Designer.Template.new()
+				preset.plant_index=plant.get_meta("plant_index")
+				preset.plant_scale=plant.scale.x
+				plant.position.y=designer.get_sand_height_at(plant.position.x,plant.position.z)-.01
+				designer.register_preset(plant,3,preset,Designer.PLANT_ASSETS[preset.plant_index].name.get_slice(" ",0))
+	designer._relist()
+	caustics_mats.append(designer.live_sand_mi.material_override as ShaderMaterial)
+	designer.generator.closed.connect(_on_generator_closed)
+	var config := ConfigFile.new()
+	config.load("user://model_style.cfg")
+	styles.set_style(detailed_fish and detailed_plants and config.get_value("models","detailed",true))
+	styles.changed.connect(_save_style)
+	tidal_tank = TidalTank.new()
+	add_child(tidal_tank)
+	tidal_tank.setup(shader_water, shader_caustics, glass_pane_mat, glass_edge_mat)
+	filter_sys = FilterSystem.new()
+	add_child(filter_sys)
+	filter_sys.setup()
+	designer.filter_mode_changed.connect(_on_filter_mode_changed)
+	shrimp_colony = ShrimpColony.new()
+	add_child(shrimp_colony)
+	shrimp_colony.setup(self, shader_caustics, styles.detailed)
+	crab_colony = CrabColony.new()
+	add_child(crab_colony)
+	crab_colony.setup(self, shader_caustics, styles.detailed)
+	bottom_critters = BottomCritters.new()
+	add_child(bottom_critters)
+	bottom_critters.setup(self, shader_caustics, styles.detailed)
+	designer.tank_mode_changed.connect(_on_tank_mode_changed)
+	if designer.tide_test_btn:
+		for conn in designer.tide_test_btn.pressed.get_connections():
+			designer.tide_test_btn.pressed.disconnect(conn.callable)
+		designer.tide_test_btn.pressed.connect(_toggle_tidal_test)
+	if designer.tide_auto_chk:
+		designer.tide_auto_chk.toggled.connect(func(on): tidal_tank.auto_cycle = on)
+	designer.start_blank_empty_scene()
+	get_viewport().size_changed.connect(_update_camera_transform)
+
+func _on_tank_mode_changed(mode: int) -> void:
+	var is_tidal := (mode == 2)
+	if is_tidal:
+		# 切回标准台面尺寸，让 7 字形潮汐缸严丝合缝落在日光桌面与防震垫上
+		designer.sand.sand_w = DEFAULT_HALF.x * 2.0
+		designer.sand.sand_d = DEFAULT_HALF.y * 2.0
+		designer.tank_h = DEFAULT_HEIGHT
+		_fit_tank_to_sand()
+	if tidal_tank:
+		tidal_tank.set_active(is_tidal)
+		tidal_tank.set_edit_mode(designer.active)
+		if is_tidal:
+			tidal_tank.reset_tide()
+	if is_tidal and filter_sys and filter_sys.mode == FilterSystem.Mode.LILY_PIPE:
+		designer.set_filter_mode(FilterSystem.Mode.TIDAL_PUMP)
+	for n in tank_hide_list:
+		if is_instance_valid(n):
+			n.visible = not designer.active
+	_apply_filter_visibility()
+	for w in rect_water_nodes:
+		if is_instance_valid(w):
+			w.visible = (not is_tidal) and (not designer.active)
+	for g in rect_glass_nodes:
+		if is_instance_valid(g):
+			g.visible = not is_tidal
+	if tide_btn:
+		tide_btn.visible = is_tidal
+		var dock := tide_btn.get_parent().get_parent() as Control
+		if dock:
+			dock.offset_left = -450 if is_tidal else -332
+			dock.offset_right = 450 if is_tidal else 332
+	_sync_filter_params()
+	_refresh_tide_buttons()
+
+func _on_filter_mode_changed(fmode: int) -> void:
+	if filter_sys == null:
+		return
+	filter_sys.set_mode(fmode)
+	_apply_filter_visibility()
+	_sync_filter_params()
+	if filter_btn:
+		var state := "强" if filter_flow_enabled else "柔"
+		filter_btn.text = "🌊 %s: %s (F)" % [FilterSystem.NAMES[fmode], state]
+
+func _apply_filter_visibility() -> void:
+	if filter_sys == null:
+		return
+	var show_lily := (not designer.active) and (filter_sys.mode == FilterSystem.Mode.LILY_PIPE)
+	for fp in filter_parts:
+		if is_instance_valid(fp):
+			fp.visible = show_lily
+	filter_sys.set_edit_mode(designer.active)
+
+func _sync_filter_params() -> void:
+	if filter_sys == null:
+		return
+	filter_sys.flow_enabled = filter_flow_enabled
+	var is_tidal := tidal_tank != null and tidal_tank.active
+	var wy: float = tidal_tank.water_y if is_tidal else water_level
+	flow_origin = filter_sys.get_flow_origin(tank_half_x, wy, is_tidal)
+	var fdir: Vector3 = filter_sys.get_flow_dir()
+	var fs: float = filter_sys.get_flow_strength()
+	var ws: float = filter_sys.get_wave_speed()
+	var wh: float = filter_sys.get_wave_height()
+	for wm in [water_mat, tidal_tank.water_mat if tidal_tank else null]:
+		if wm:
+			wm.set_shader_parameter("flow_origin", Vector2(flow_origin.x, flow_origin.z))
+			wm.set_shader_parameter("flow_dir", Vector2(fdir.x, fdir.z).normalized())
+			wm.set_shader_parameter("flow_strength", fs)
+			wm.set_shader_parameter("wave_speed", ws)
+			wm.set_shader_parameter("wave_height", wh)
+	for cm in caustics_mats:
+		cm.set_shader_parameter("flow_origin", flow_origin)
+		cm.set_shader_parameter("flow_dir", fdir)
+		cm.set_shader_parameter("flow_strength", fs)
+	if pipe_glass_mat:
+		pipe_glass_mat.set_shader_parameter("flow_speed", 3.2 if filter_flow_enabled else 0.6)
+
+func _toggle_tidal_test() -> void:
+	if tidal_tank == null or not tidal_tank.active:
+		return
+	tidal_tank.toggle_tide()
+	if designer and designer.tide_auto_chk:
+		designer.tide_auto_chk.set_pressed_no_signal(false)
+	_refresh_tide_buttons()
+
+func _refresh_tide_buttons() -> void:
+	if tidal_tank == null or not tidal_tank.active:
+		return
+	var next_label := "落水测试 ↓" if tidal_tank.target_tide > 0.5 else "涨水测试 ↑"
+	var status := tidal_tank.get_tide_status_text()
+	if tide_btn:
+		tide_btn.text = "🌊 %s · %s" % [next_label, status]
+	if designer and designer.tide_test_btn:
+		designer.tide_test_btn.text = next_label
+	if designer and designer.tide_status_lbl:
+		designer.tide_status_lbl.text = "潮汐状态：" + status
+
+func _save_style(value: bool) -> void:
+	var config := ConfigFile.new()
+	config.set_value("models","detailed",value)
+	config.save("user://model_style.cfg")
+
+func _apply_style(value: bool) -> void:
+	water_grid.subdivide_width = 104 if value else 32
+	water_grid.subdivide_depth = 58 if value else 18
+	for glass in [glass_pane_mat,glass_edge_mat]:
+		glass.set_shader_parameter("faceted",not value)
+	for i in range(room_models.size()):
+		room_models[i].visible = i == int(value)
+	for model in equipment:
+		styles.apply(model,"hardware")
+	for fish in fishes:
+		styles.apply(fish.node,"fish")
+	for fn in freshwater_nodes:
+		FreshwaterPack.set_detailed(fn, value)
+	if tidal_tank:
+		tidal_tank.set_detailed(value)
+	if shrimp_colony:
+		shrimp_colony.set_detailed(value)
+	if crab_colony:
+		crab_colony.set_detailed(value)
+	if bottom_critters:
+		bottom_critters.set_detailed(value)
+	for model in default_scape_list:
+		var kind := "plant"
+		if "rocks" in model.scene_file_path: kind = "stone"
+		if "driftwood" in model.scene_file_path: kind = "wood"
+		styles.apply(model,kind)
+	designer.apply_style(value)
+
+func _open_generator() -> void:
+	if designer.generator.visible:
+		return
+	is_dragging = false
+	if not designer.active:
+		restore_hud = hud_root.visible
+		hud_root.hide()
+	designer.open_generator(2 if designer.current_tool == 2 else 1)
+
+func _on_generator_closed(result: Resource, tool: int) -> void:
+	if not designer.active:
+		hud_root.visible = restore_hud
+		if result:
+			_toggle_design_mode()
+			designer._select_tool(tool)
+
+
+func _toggle_design_mode() -> void:
+	if designer == null: return
+	var next_on: bool = not designer.active
+	if next_on:
+		restore_hud = hud_root.visible
+	hud_root.visible = false if next_on else restore_hud
+	is_dragging = false
+	if not next_on: _fit_tank_to_sand()
+	designer.set_active(next_on)
+	if tidal_tank:
+		tidal_tank.set_edit_mode(next_on)
+	if shrimp_colony:
+		shrimp_colony.set_edit_mode(next_on)
+	if crab_colony:
+		crab_colony.set_edit_mode(next_on)
+	if bottom_critters:
+		bottom_critters.set_edit_mode(next_on)
+	var is_tidal := tidal_tank != null and tidal_tank.active
+	for n in tank_hide_list:
+		if is_instance_valid(n):
+			n.visible = not next_on
+	_apply_filter_visibility()
+	for w in rect_water_nodes:
+		if is_instance_valid(w):
+			w.visible = (not is_tidal) and (not next_on)
+	for g in rect_glass_nodes:
+		if is_instance_valid(g):
+			g.visible = not is_tidal
+	_update_camera_transform()
+
+func _toggle_filter_flow() -> void:
+	filter_flow_enabled = not filter_flow_enabled
+	_sync_filter_params()
+	var fname: String = FilterSystem.NAMES[filter_sys.mode] if filter_sys else "过滤水流"
+	if filter_btn:
+		filter_btn.text = "🌊 %s: %s (F)" % [fname, "强" if filter_flow_enabled else "柔"]
+
+func _apply_mood(idx: int) -> void:
+	current_mood = idx
+	var env := world_env.environment
+	env.volumetric_fog_density = [0.003, 0.003, 0.0][idx]
+	_update_sun()
+	if idx == 0:
+		# 1. 清透日光 (Museum Nature-Aquarium Daylight — balanced sand contrast & thick jade-aqua glass!)
+		env.background_color = Color(0.052, 0.070, 0.095)
+		env.ambient_light_color = Color(0.93, 0.93, 0.97)
+		env.ambient_light_energy = 0.40
+		env.glow_intensity = 0.36
+		sun_light.light_color = Color(1.0, 0.89, 0.70)
+		sun_light.light_energy = 2.5
+		room_fill.light_color = Color(1.0, 0.93, 0.85); room_fill.light_energy = 0.66
+		sky_backdrop_mat.set_shader_parameter("sky_color", Color(0.36, 0.68, 0.94))
+		if window_light: window_light.light_color = Color(1.0, 0.96, 0.88); window_light.light_energy = 0.55
+		spot_l.light_color = Color(0.90, 0.98, 1.0); spot_l.light_energy = 1.08
+		spot_r.light_color = Color(0.95, 0.99, 1.0); spot_r.light_energy = 1.08
+		bounce_light.light_color = Color(0.28, 0.82, 0.92); bounce_light.light_energy = 0.52
+		led_strip_mat.emission = Color(0.92, 0.98, 1.0)
+		water_mat.set_shader_parameter("shallow_color", Color(0.14, 0.72, 0.82))
+		water_mat.set_shader_parameter("deep_color", Color(0.04, 0.24, 0.40))
+		water_mat.set_shader_parameter("specular_tint", Color(0.94, 0.99, 1.0))
+		glass_pane_mat.set_shader_parameter("cut_edge_color", Color(0.26, 0.78, 0.74))
+		glass_edge_mat.set_shader_parameter("cut_edge_color", Color(0.24, 0.74, 0.70))
+		volume_mat.albedo_color = Color(0.10, 0.56, 0.70, 0.026)
+		volume_mat.emission = Color(0.08, 0.44, 0.60)
+		water_fog_mat.density = 0.13
+		water_fog_mat.albedo = Color(0.32, 0.82, 0.92)
+		water_fog_mat.emission = Color(0.012, 0.048, 0.068)
+		spot_l.light_volumetric_fog_energy = 2.6
+		spot_r.light_volumetric_fog_energy = 2.6
+		for cm in caustics_mats:
+			cm.set_shader_parameter("caustic_color", Color(0.56, 0.96, 1.0))
+			cm.set_shader_parameter("water_tint", Color(0.10, 0.42, 0.58))
+			cm.set_shader_parameter("caustic_strength", 0.46)
+		for fm in fish_mats:
+			fm.set_shader_parameter("caustic_color", Color(0.56, 0.96, 1.0))
+			fm.set_shader_parameter("caustic_strength", 0.30)
+		mood_label.text = "清透日光 · %s · 7 种水草 · 百合管微气泡" % school_description
+	elif idx == 1:
+		# 2. 暖金暮光 (Golden Hour Gallery Sunbeams)
+		env.background_color = Color(0.072, 0.052, 0.048)
+		env.ambient_light_color = Color(0.48, 0.34, 0.28)
+		env.ambient_light_energy = 0.40
+		env.glow_intensity = 0.42
+		sun_light.light_color = Color(1.0, 0.80, 0.54)
+		sun_light.light_energy = 2.3
+		room_fill.light_color = Color(1.0, 0.82, 0.62); room_fill.light_energy = 1.10
+		sky_backdrop_mat.set_shader_parameter("sky_color", Color(0.94, 0.62, 0.36))
+		if window_light: window_light.light_color = Color(1.0, 0.72, 0.42); window_light.light_energy = 1.75
+		spot_l.light_color = Color(1.0, 0.82, 0.54); spot_l.light_energy = 1.65
+		spot_r.light_color = Color(1.0, 0.76, 0.48); spot_r.light_energy = 1.08
+		bounce_light.light_color = Color(0.84, 0.60, 0.34); bounce_light.light_energy = 0.50
+		led_strip_mat.emission = Color(1.0, 0.84, 0.60)
+		water_mat.set_shader_parameter("shallow_color", Color(0.84, 0.64, 0.38))
+		water_mat.set_shader_parameter("deep_color", Color(0.12, 0.28, 0.36))
+		water_mat.set_shader_parameter("specular_tint", Color(1.0, 0.90, 0.72))
+		glass_pane_mat.set_shader_parameter("cut_edge_color", Color(0.88, 0.72, 0.46))
+		glass_edge_mat.set_shader_parameter("cut_edge_color", Color(0.76, 0.62, 0.38))
+		volume_mat.albedo_color = Color(0.40, 0.44, 0.38, 0.028)
+		volume_mat.emission = Color(0.44, 0.32, 0.18)
+		water_fog_mat.density = 0.21
+		water_fog_mat.albedo = Color(0.95, 0.78, 0.50)
+		water_fog_mat.emission = Color(0.036, 0.024, 0.010)
+		spot_l.light_volumetric_fog_energy = 3.1
+		spot_r.light_volumetric_fog_energy = 2.8
+		for cm in caustics_mats:
+			cm.set_shader_parameter("caustic_color", Color(1.0, 0.82, 0.48))
+			cm.set_shader_parameter("water_tint", Color(0.30, 0.36, 0.36))
+			cm.set_shader_parameter("caustic_strength", 0.52)
+		for fm in fish_mats:
+			fm.set_shader_parameter("caustic_color", Color(1.0, 0.82, 0.48))
+			fm.set_shader_parameter("caustic_strength", 0.34)
+		mood_label.text = "暖金暮光 · %s · 金色体积散射 · Tab 设计模式" % school_description
+	else:
+		# 3. 深海荧光 (Deep Reef Actinic Neon Glow!)
+		env.background_color = Color(0.018, 0.028, 0.058)
+		env.ambient_light_color = Color(0.10, 0.22, 0.52)
+		env.ambient_light_energy = 0.42
+		env.glow_intensity = 0.76
+		sun_light.light_color = Color(0.38, 0.68, 1.0)
+		sun_light.light_energy = 0.24
+		room_fill.light_color = Color(0.32, 0.52, 0.85); room_fill.light_energy = 0.65
+		sky_backdrop_mat.set_shader_parameter("sky_color", Color(0.05, 0.08, 0.22))
+		if window_light: window_light.light_color = Color(0.32, 0.52, 0.95); window_light.light_energy = 1.0
+		spot_l.light_color = Color(0.24, 0.68, 1.0); spot_l.light_energy = 2.05
+		spot_r.light_color = Color(0.48, 0.42, 1.0); spot_r.light_energy = 1.95
+		bounce_light.light_color = Color(0.16, 0.50, 1.0); bounce_light.light_energy = 0.85
+		led_strip_mat.emission = Color(0.32, 0.72, 1.0)
+		water_mat.set_shader_parameter("shallow_color", Color(0.16, 0.60, 1.0))
+		water_mat.set_shader_parameter("deep_color", Color(0.03, 0.11, 0.32))
+		water_mat.set_shader_parameter("specular_tint", Color(0.68, 0.90, 1.0))
+		glass_pane_mat.set_shader_parameter("cut_edge_color", Color(0.24, 0.68, 0.98))
+		glass_edge_mat.set_shader_parameter("cut_edge_color", Color(0.20, 0.62, 0.94))
+		volume_mat.albedo_color = Color(0.07, 0.22, 0.58, 0.048)
+		volume_mat.emission = Color(0.06, 0.24, 0.68)
+		water_fog_mat.density = 0.26
+		water_fog_mat.albedo = Color(0.24, 0.62, 1.0)
+		water_fog_mat.emission = Color(0.012, 0.032, 0.092)
+		spot_l.light_volumetric_fog_energy = 3.4
+		spot_r.light_volumetric_fog_energy = 3.2
+		for cm in caustics_mats:
+			cm.set_shader_parameter("caustic_color", Color(0.32, 0.82, 1.0))
+			cm.set_shader_parameter("water_tint", Color(0.08, 0.20, 0.52))
+			cm.set_shader_parameter("caustic_strength", 0.50)
+		for fm in fish_mats:
+			fm.set_shader_parameter("caustic_color", Color(0.32, 0.82, 1.0))
+			fm.set_shader_parameter("caustic_strength", 0.28)
+		mood_label.text = "深海荧光 · %s · 幽蓝体积光晕 · Tab 设计模式" % school_description
+	for i in range(mood_buttons.size()):
+		mood_buttons[i].modulate = Color(1.0, 1.0, 1.0, 1.0) if i == idx else Color(0.72, 0.80, 0.86, 0.82)
+
+func _drop_food_pellets() -> void:
+	var pm := SphereMesh.new()
+	pm.radial_segments = 6; pm.rings = 3; pm.radius = 0.014; pm.height = 0.028
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(1.0, 0.78, 0.28)
+	mat.emission_enabled = true
+	mat.emission = Color(1.0, 0.72, 0.22)
+	mat.emission_energy_multiplier = 0.8
+	for i in range(7):
+		var mi := MeshInstance3D.new()
+		mi.mesh = pm; mi.material_override = mat
+		var wy := tidal_tank.water_y if (tidal_tank and tidal_tank.active) else water_level
+		var pos := Vector3(rng.randf_range(-0.85, 0.85), wy - 0.03, rng.randf_range(-0.38, 0.38))
+		mi.position = pos
+		add_child(mi)
+		pellets.append({"node": mi, "pos": pos, "age": 0.0})
+		_add_ripple(pos.x, pos.z, 1.0)
+
+func _input(event: InputEvent) -> void:
+	if designer!=null and designer.generator.library.visible: return
+	if designer != null and event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_V and not event.ctrl_pressed:
+		get_viewport().set_input_as_handled()
+		styles.toggle()
+		return
+	if designer == null or designer.generator.visible:
+		return
+	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode == KEY_B:
+			get_viewport().set_input_as_handled()
+			if designer.active:
+				designer._select_tool(4)
+			if designer.burrow.can_wake():
+				designer.burrow.wake()
+			else:
+				designer.demo_burrow()
+		elif event.keycode == KEY_G:
+			get_viewport().set_input_as_handled()
+			_open_generator()
+		elif event.keycode == KEY_TAB:
+			get_viewport().set_input_as_handled()
+			_toggle_design_mode()
+
+func _unhandled_input(event: InputEvent) -> void:
+	if designer != null and designer.generator.visible:
+		is_dragging = false
+		return
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		var in_design: bool = designer != null and designer.active
+		if mb.button_index == MOUSE_BUTTON_LEFT:
+			if in_design:
+				is_dragging = mb.pressed
+				last_mouse = mb.position
+				if mb.pressed:
+					designer.handle_viewport_click(camera, mb.position, false, 0.05)
+			else:
+				is_dragging = mb.pressed
+				last_mouse = mb.position
+		elif mb.button_index == MOUSE_BUTTON_RIGHT and in_design:
+			is_dragging = mb.pressed
+			last_mouse = mb.position
+		elif mb.button_index == MOUSE_BUTTON_WHEEL_UP:
+			cam_dist = clamp(cam_dist - 0.26, 1.55, 12.0)
+			_update_camera_transform()
+		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			cam_dist = clamp(cam_dist + 0.26, 1.55, 12.0)
+			_update_camera_transform()
+	elif event is InputEventMouseMotion:
+		var mm := event as InputEventMouseMotion
+		var in_design: bool = designer != null and designer.active
+		if in_design:
+			designer.update_cursor_preview(camera, mm.position)
+		if is_dragging:
+			if in_design and (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) != 0 and (mm.button_mask & MOUSE_BUTTON_MASK_RIGHT) == 0:
+				designer.handle_viewport_click(camera, mm.position, true, 0.04)
+				return
+			var delta := mm.position - last_mouse
+			last_mouse = mm.position
+			cam_yaw -= delta.x * 0.0065
+			cam_pitch = clamp(cam_pitch - delta.y * 0.0055, -1.15, 0.45)
+			_update_camera_transform()
+	elif event is InputEventKey and event.pressed and not event.echo:
+		var kc := (event as InputEventKey).keycode
+		if kc == KEY_1: _apply_mood(0)
+		elif kc == KEY_2: _apply_mood(1)
+		elif kc == KEY_3: _apply_mood(2)
+		elif kc == KEY_SPACE: _drop_food_pellets()
+		elif kc == KEY_F: _toggle_filter_flow()
+		elif kc == KEY_R:
+			cam_yaw = -0.34; cam_pitch = -0.155; cam_dist = 5.95; cam_target = Vector3(0.20, 0.52, -0.10)
+			_update_camera_transform()
+		elif kc == KEY_H and not designer.active:
+			hud_root.visible = not hud_root.visible
+
+func _init_ripples() -> void:
+	surface_ripples.clear()
+	for i in range(8):
+		surface_ripples.append(Vector4(0.0, 0.0, 10.0, 0.0))
+	# Seed 2 gentle initial ripples so frame 1 already feels alive!
+	_add_ripple(-0.32, 0.08, 0.72)
+	_add_ripple(0.48, -0.14, 0.65)
+	if water_mat:
+		water_mat.set_shader_parameter("fish_ripples", surface_ripples)
+		table_mat.set_shader_parameter("fish_ripples", surface_ripples)
+	if tidal_tank and tidal_tank.water_mat:
+		tidal_tank.water_mat.set_shader_parameter("fish_ripples", surface_ripples)
+
+func _add_ripple(lx: float, lz: float, amp: float) -> void:
+	if surface_ripples.size() < 8:
+		return
+	surface_ripples[ripple_cursor] = Vector4(lx, lz, 0.0, amp)
+	ripple_cursor = (ripple_cursor + 1) % 8
+
+func _update_ripples(dt: float) -> void:
+	for i in range(surface_ripples.size()):
+		var r: Vector4 = surface_ripples[i]
+		if r.w > 0.001:
+			r.z += dt
+			if r.z > 3.6:
+				r.w = 0.0
+			surface_ripples[i] = r
+	# Subtle ripples whenever upper-zone fish (guppies/betta) cruise near the surface
+	ripple_spawn_t -= dt
+	if ripple_spawn_t <= 0.0:
+		ripple_spawn_t = rng.randf_range(0.42, 0.88)
+		for f in fishes:
+			var fp: Vector3 = f["pos"]
+			var wy := tidal_tank.water_y if (tidal_tank and tidal_tank.active) else water_level
+			if fp.y > wy - 0.24 and rng.randf() < 0.48:
+				_add_ripple(fp.x, fp.z, rng.randf_range(0.45, 0.78))
+				break
+	if water_mat:
+		water_mat.set_shader_parameter("fish_ripples", surface_ripples)
+		table_mat.set_shader_parameter("fish_ripples", surface_ripples)
+	if tidal_tank and tidal_tank.water_mat:
+		tidal_tank.water_mat.set_shader_parameter("fish_ripples", surface_ripples)
+
+func get_water_current(pos: Vector3) -> Vector3:
+	if filter_sys:
+		var wy: float = tidal_tank.water_y if (tidal_tank and tidal_tank.active) else water_level
+		return filter_sys.compute_water_current(pos, flow_origin, filter_sys.get_flow_dir(), wy)
+	return Vector3.ZERO
+
+func _reset_jet_bubble(b: Dictionary, pre_age: float = 0.0) -> void:
+	var spread: Vector3 = b["spread"]
+	var base_vel: Vector3 = FLOW_DIR.normalized() * rng.randf_range(0.72, 1.18) + spread * 0.45
+	var pos: Vector3 = flow_origin + Vector3(rng.randf_range(-0.02, 0.02), rng.randf_range(-0.02, 0.02), rng.randf_range(-0.03, 0.03))
+	if pre_age > 0.0:
+		pos += base_vel * (pre_age * 0.65)
+		var wy: float = tidal_tank.water_y if (tidal_tank and tidal_tank.active) else water_level
+		pos.y = clampf(pos.y, 0.24, wy - 0.02)
+		pos.x = clampf(pos.x, -tank_half_x + 0.08, tank_half_x - 0.08)
+		pos.z = clampf(pos.z, -tank_half_z + 0.08, tank_half_z - 0.08)
+	b["pos"] = pos
+	b["vel"] = base_vel
+	b["age"] = pre_age
+	b["life"] = rng.randf_range(1.6, 2.9)
+
+func _update_sun() -> void:
+	var strength: float = [1.0, 0.72, 0.0][current_mood]
+	var altitude: float = [0.73, 0.49, 0.80][current_mood]
+	var direction := Vector3(1.14 + 0.12 * sin(school_time * 0.045), altitude, -1.0).normalized()
+	sun_light.look_at(sun_light.global_position - direction, Vector3.UP)
+	for mat in [sky_backdrop_mat, table_mat, shaft_mat]:
+		mat.set_shader_parameter("to_sun", direction)
+		mat.set_shader_parameter("sunlight", strength)
+
+func _process(delta: float) -> void:
+	var dt := minf(delta, 0.05)
+	school_time += dt
+	_update_sun()
+
+	# Graceful sweeping Figure-8 laminar ribbon waypoint for the 14 Neon Tetras!
+	school_anchor = Vector3(
+		sin(school_time * 0.34) * 0.96,
+		0.72 + sin(school_time * 0.68) * 0.16,
+		sin(school_time * 0.68) * 0.28
+	)
+
+	# Sunlit upper-mid social anchor for the 8 Fancy Guppies (drifting near outflow & lamp pools!)
+	guppy_anchor = Vector3(
+		-0.08 + sin(school_time * 0.22 + 1.1) * 0.82,
+		0.98 + cos(school_time * 0.41) * 0.11,
+		cos(school_time * 0.27) * 0.32
+	)
+
+	var zone_scale:=Vector3(tank_half_x/DEFAULT_HALF.x,1.,tank_half_z/DEFAULT_HALF.y)
+	school_anchor*=zone_scale
+	guppy_anchor*=zone_scale
+	_update_pellets(dt)
+	if filter_sys:
+		var is_tidal := tidal_tank != null and tidal_tank.active
+		var wy: float = tidal_tank.water_y if is_tidal else water_level
+		filter_sys.update_layout(tank_half_x, tank_half_z, wy, is_tidal, dt)
+		_sync_filter_params()
+	_update_bubbles(dt)
+	_update_fish(dt)
+	if shrimp_colony:
+		shrimp_colony.step(self, dt)
+	if crab_colony:
+		crab_colony.step(self, dt)
+	if bottom_critters:
+		bottom_critters.step(self, dt)
+	_update_ripples(dt)
+	if tidal_tank and tidal_tank.active:
+		_refresh_tide_buttons()
+
+	if verify_mode:
+		_step_verify_screenshots(dt)
+
+func _update_pellets(dt: float) -> void:
+	for i in range(pellets.size() - 1, -1, -1):
+		var p := pellets[i]
+		p["age"] += dt
+		var ppos: Vector3 = p["pos"]
+		var cur: Vector3 = get_water_current(ppos)
+		ppos += cur * dt * 0.72
+		ppos.y = maxf(0.18, ppos.y - 0.058 * dt)
+		ppos.x = clampf(ppos.x, -tank_half_x + 0.08, tank_half_x - 0.08)
+		ppos.z = clampf(ppos.z, -tank_half_z + 0.08, tank_half_z - 0.08)
+		p["pos"] = ppos
+		(p["node"] as Node3D).position = ppos
+		if p["age"] > 14.0:
+			(p["node"] as Node3D).queue_free()
+			pellets.remove_at(i)
+
+func _update_bubbles(dt: float) -> void:
+	# 1. Fine optical airstone curtain rising behind driftwood/rocks (MultiMesh!)
+	var surface_y: float = tidal_tank.water_y if (tidal_tank and tidal_tank.active) else water_level
+	for i in range(bubbles.size()):
+		var b := bubbles[i]
+		var pos: Vector3 = b["pos"]
+		var org: Vector3 = b["origin"]
+		var floor_y: float = (tidal_tank.sand_height_at(org.x, org.z) + 0.04) if (tidal_tank and tidal_tank.active) else 0.16
+		var b_spd: float = float(b["speed"])
+		var b_ph: float = float(b["phase"])
+		var b_wob: float = float(b["wobble"])
+		var b_r: float = float(b["radius"])
+		var cur: Vector3 = get_water_current(pos)
+		pos.y += b_spd * dt
+		var t: float = school_time * 2.6 + b_ph
+		pos.x += (sin(t) * b_wob * 2.8 + cur.x * 0.58) * dt
+		pos.z += (cos(t * 0.85) * b_wob * 2.8 + cur.z * 0.58) * dt
+		if pos.y >= surface_y - 0.015 or pos.y < floor_y:
+			pos = Vector3(org.x + rng.randf_range(-0.075, 0.075), floor_y, org.z + rng.randf_range(-0.065, 0.065))
+		b["pos"] = pos
+		var span: float = maxf(0.05, surface_y - floor_y)
+		var rise_frac: float = clampf((pos.y - floor_y) / span, 0.0, 1.0)
+		var r_now: float = b_r * (0.72 + rise_frac * 0.52)
+		var dry_hide: float = 0.0 if (surface_y - floor_y < 0.06) else 1.0
+		var alpha: float = smoothstep(0.0, 0.08, rise_frac) * smoothstep(1.0, 0.90, rise_frac) * 0.92 * dry_hide
+		var xform := Transform3D(Basis.IDENTITY.scaled(Vector3(r_now * 1.06, r_now * 0.90, r_now * 1.06)), pos)
+		mm_airstone.set_instance_transform(i, xform)
+		mm_airstone.set_instance_color(i, Color(1.0, 1.0, 1.0, alpha))
+
+	# 2. Delicate misty micro-bubble jet dispersing organically from the flared Lily-Pipe mouth!
+	var flow_mult: float = 1.0 if filter_flow_enabled else 0.22
+	for i in range(jet_bubbles.size()):
+		var jb := jet_bubbles[i]
+		var jage: float = float(jb["age"]) + dt * (0.55 + 0.45 * flow_mult)
+		var jlife: float = float(jb["life"])
+		var jpos: Vector3 = jb["pos"]
+		var jvel: Vector3 = jb["vel"]
+		var jph: float = float(jb["phase"])
+		var jr: float = float(jb["radius"])
+		var drag: float = clampf(dt * 1.95, 0.0, 1.0)
+		var target_vel := Vector3(0.07 * flow_mult, 0.12, sin(school_time * 3.1 + jph) * 0.045)
+		jvel = jvel.lerp(target_vel, drag)
+		jpos += jvel * dt * (0.38 + 0.62 * flow_mult)
+		jpos.x += sin(school_time * 5.2 + jph * 1.3) * 0.012 * dt
+		jpos.y += cos(school_time * 4.4 + jph) * 0.012 * dt
+		jb["pos"] = jpos
+		jb["vel"] = jvel
+		jb["age"] = jage
+		var frac: float = clampf(jage / maxf(jlife, 0.01), 0.0, 1.0)
+		var alpha: float = smoothstep(0.0, 0.07, frac) * (1.0 - smoothstep(0.45, 1.0, frac)) * (0.95 if filter_flow_enabled else 0.45)
+		var r_now: float = jr * (0.78 + frac * 0.45)
+		var xform := Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * r_now), jpos)
+		mm_jet.set_instance_transform(i, xform)
+		mm_jet.set_instance_color(i, Color(1.0, 1.0, 1.0, alpha))
+		if jage >= jlife or jpos.y >= surface_y - 0.012 or jpos.x >= tank_half_x - 0.06:
+			_reset_jet_bubble(jb, 0.0)
+
+func _update_fish(dt: float) -> void:
+	fish_ai.step(self, dt)
+
+func _step_verify_screenshots(dt: float) -> void:
+	verify_timer += dt
+	if verify_stage == 0 and verify_timer >= 1.2:
+		get_viewport().get_texture().get_image().save_png(verify_dir + "/shot_daylight.png")
+		_apply_mood(1)
+		verify_stage = 1; verify_timer = 0.0
+	elif verify_stage == 1 and verify_timer >= 0.6:
+		get_viewport().get_texture().get_image().save_png(verify_dir + "/shot_golden.png")
+		_apply_mood(2)
+		verify_stage = 2; verify_timer = 0.0
+	elif verify_stage == 2 and verify_timer >= 0.6:
+		get_viewport().get_texture().get_image().save_png(verify_dir + "/shot_deepreef.png")
+		_apply_mood(0)
+		cam_yaw = 0.18; cam_pitch = -0.10; cam_dist = 2.05; cam_target = Vector3(0.15, 0.72, 0.05)
+		_update_camera_transform()
+		verify_stage = 3; verify_timer = 0.0
+	elif verify_stage == 3 and verify_timer >= 0.6:
+		get_viewport().get_texture().get_image().save_png(verify_dir + "/shot_closeup.png")
+		cam_yaw = -0.22; cam_pitch = -0.94; cam_dist = 3.15; cam_target = Vector3(0.0, 0.95, 0.0)
+		_update_camera_transform()
+		verify_stage = 4; verify_timer = 0.0
+	elif verify_stage == 4 and verify_timer >= 0.6:
+		get_viewport().get_texture().get_image().save_png(verify_dir + "/shot_topdown.png")
+		_toggle_design_mode()
+		cam_yaw = -0.32; cam_pitch = -0.22; cam_dist = 4.15; cam_target = Vector3(0.0, 0.72, 0.0)
+		_update_camera_transform()
+		verify_stage = 5; verify_timer = 0.0
+	elif verify_stage == 5 and verify_timer >= 0.4:
+		get_viewport().get_texture().get_image().save_png(verify_dir + "/shot_design.png")
+		print("GODOT_VERIFY_SHOTS_SAVED")
+		get_tree().quit()
