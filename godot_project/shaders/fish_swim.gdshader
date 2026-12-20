@@ -1,6 +1,8 @@
 shader_type spatial;
 render_mode blend_mix, depth_draw_opaque, cull_disabled, specular_schlick_ggx;
 
+// Procedural freshwater surfaces. Imported meshes keep their own textures.
+uniform int freshwater = 0;
 uniform bool detailed = false;
 uniform bool patterned = false;
 uniform sampler2D skin : source_color, filter_linear_mipmap_anisotropic;
@@ -53,6 +55,32 @@ void fragment() {
 	NORMAL = detailed && dot(NORMAL,NORMAL)>0.0001 ? normalize(NORMAL) : fn;
 
 	vec3 base_col = patterned ? texture(skin, UV).rgb : COLOR.rgb;
+	if (freshwater != 0) {
+		if (eye) {
+			float r = length(UV);
+			float aa = clamp(fwidth(r), 0.015, 0.16);
+			base_col = mix(vec3(0.006,0.012,0.026), base_col, smoothstep(0.65-aa,0.65+aa,r));
+			base_col *= 1.0 - 0.83*smoothstep(0.82,0.98,r);
+			base_col += vec3(0.92)*(1.0-smoothstep(0.10,0.16+aa,length(UV-vec2(-0.25,0.31))));
+		} else if (!fin && freshwater == 1) {
+			float h = UV.y * 2.0 - 1.0;
+			float phase = 18.0*h + 0.15*sin(UV.x*10.0);
+			float stripes = smoothstep(-0.23,0.23,cos(phase));
+			stripes = mix(stripes,0.5,smoothstep(1.0,3.6,fwidth(phase)));
+			float mask = smoothstep(0.18,0.28,UV.x)*(1.0-smoothstep(0.69,0.84,abs(h)));
+			base_col = mix(base_col,vec3(0.018,0.058,0.18),mask*stripes);
+		} else if (!fin && freshwater == 4) {
+			vec2 cell = UV * vec2(31.0,22.0);
+			cell.y += 0.38*sin(9.0*UV.x + 2.0*UV.y);
+			cell.x += 0.5*mod(floor(cell.y),2.0);
+			float fade = 1.0-smoothstep(0.22,0.77,fwidth(UV.y)*20.0);
+			vec2 jitter = fract(floor(cell)*mat2(vec2(0.31,0.73),vec2(0.67,0.43)))-0.5;
+			float pearls = 1.0-smoothstep(0.08,0.24+jitter.x*0.12,length(fract(cell)-0.5+jitter*0.32));
+			float band = abs(UV.y-0.50-0.062*(1.0-UV.x/0.79));
+			base_col = mix(base_col,vec3(0.012,0.023,0.046),1.0-smoothstep(0.013,0.032,band));
+			base_col = mix(base_col,vec3(0.82,0.97,1.0),pearls*fade*smoothstep(0.12,0.23,UV.x)*smoothstep(0.013,0.035,band)*0.83);
+		}
+	}
 	if (!detailed && patterned) {
 		vec3 pigment = sqrt(max(base_col,vec3(0.0)));
 		pigment = floor(pigment*7.0+.5)/7.0;

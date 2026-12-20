@@ -1,32 +1,126 @@
 extends Node3D
 
+const Habitat = preload("res://scripts/ai/habitat.gd")
+const TidalRoutes = preload("res://scripts/ai/tidal_routes.gd")
+const ShelfArc = preload("res://scripts/ai/shelf_traversal.gd")
+const Species = preload("res://scripts/ai/species.gd")
+const ForageBrain = preload("res://scripts/ai/forage_brain.gd")
+
+const CritterSurface = preload("res://scripts/critter_surface.gd")
+
 # =============================================================================
 # Biome Pack 5: Freshwater Snails & Bristlenose Pleco (底栖清洁微生态)
-# - 斑马螺 (nerite_snail × 2) & 黄金苹果螺 (mystery_snail × 2):
-#   程序化对数螺线贝壳 (ArrayMesh + 顶点色条纹/琥珀渐变)、软体腹足与摆动触角，
-#   贴合砂面法线缓慢爬行；兼容矩形缸与 7 字形潮汐缸。
-# - 胡子异形 / 清道夫 (pleco × 2):
-#   约 0.18m 扁平装甲底栖鲶鱼，宽大帆状背鳍、宽胸鳍、深褐/橄榄斑点骨板、
-#   口部胡须与腹面吸盘口；执行短促底栖突进 + 长时间静止贴砂啃食停顿，
-#   潮汐缸落潮时自动撤退至左侧深水区。
+# - 斑马螺 (nerite_snail × 2): 扁圆壳、黑金波纹、青色足缘
+# - 黄金苹果螺 (mystery_snail × 2): 蜜金色螺旋壳、桃色软体、长触角
+# - 杀手螺 (assassin_snail × 2): 纵肋圆锥高塔螺壳、黑褐/亮黄交替环带与前伸管状呼吸虹管
+# - 胡子异形 (pleco × 2): 三材质标杆（骨板躯干+分叉肉质吻须+脂鳍 / 斑纹半透帆鳍 / 3D琥珀金环高光眼）
 # =============================================================================
 
-const DEFAULT_HALF_X: float = 1.60
-const DEFAULT_HALF_Z: float = 0.85
-const DEFAULT_WATER_LEVEL: float = 1.32
-const TIDAL_DROP_X: float = -0.06
-const TIDAL_SHELF_Y: float = 0.72
+const TIDAL_DROP_X := Habitat.DROP_X
+const TIDAL_SHELF_Y := Habitat.SHELF_Y
+
+class _SurfBuf:
+	var verts: PackedVector3Array = PackedVector3Array()
+	var cols: PackedColorArray = PackedColorArray()
+	var indices: PackedInt32Array = PackedInt32Array()
+
+	func add_vert(p: Vector3, c: Color) -> int:
+		var idx: int = verts.size()
+		verts.append(p)
+		cols.append(c)
+		return idx
+
+	func add_tri(a: int, b: int, c: int) -> void:
+		indices.append(a)
+		indices.append(b)
+		indices.append(c)
+
+	func add_quad(a: int, b: int, c: int, d: int) -> void:
+		indices.append(a)
+		indices.append(b)
+		indices.append(c)
+		indices.append(a)
+		indices.append(c)
+		indices.append(d)
+
+	func commit_to_mesh(am: ArrayMesh, mat: Material = null) -> void:
+		if verts.is_empty() or indices.is_empty():
+			return
+		var vc: int = verts.size()
+		var norms: PackedVector3Array = PackedVector3Array()
+		norms.resize(vc)
+		for i: int in range(vc):
+			norms[i] = Vector3.ZERO
+
+		var ic: int = indices.size()
+		for i: int in range(0, ic, 3):
+			var i0: int = indices[i]
+			var i1: int = indices[i + 1]
+			var i2: int = indices[i + 2]
+			var v0: Vector3 = verts[i0]
+			var v1: Vector3 = verts[i1]
+			var v2: Vector3 = verts[i2]
+			var fn: Vector3 = (v2 - v0).cross(v1 - v0)
+			norms[i0] += fn
+			norms[i1] += fn
+			norms[i2] += fn
+
+		for i: int in range(vc):
+			var n: Vector3 = norms[i]
+			norms[i] = n.normalized() if n.length_squared() > 1e-24 else Vector3.UP
+
+		var arrays: Array = []
+		arrays.resize(Mesh.ARRAY_MAX)
+		arrays[Mesh.ARRAY_VERTEX] = verts
+		arrays[Mesh.ARRAY_NORMAL] = norms
+		arrays[Mesh.ARRAY_COLOR] = cols
+		arrays[Mesh.ARRAY_INDEX] = indices
+		var surf_idx: int = am.get_surface_count()
+		am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+		if mat != null:
+			am.surface_set_material(surf_idx, mat)
+
+
+class GlassTrip:
+	var active := false
+	var wait := 0.0
+	var tidal := false
+	var size := Vector2.ZERO
+	var outward := Vector3.ZERO
+	var side := Vector3.ZERO
+	var edge := Vector3.ZERO
+	var radius := 0.0
+	var pad := 0.0
+	var gap := 0.0
+	var distance := 0.0
+	var pause := 0.0
+	var stop_at := 0.0
+	var pace := 1.0
+	var base := 0.0
+	var end_base := 0.0
+	var top := 0.0
+
 
 class SnailAgent:
-	var kind: String = "nerite_snail" # "nerite_snail" or "mystery_snail"
+	var glass := GlassTrip.new()
+	var kind: String = "nerite_snail" # "nerite_snail", "mystery_snail", "assassin_snail"
 	var root: Node3D
 	var shell_mi: MeshInstance3D
 	var body_mi: MeshInstance3D
+	var eye_mi: MeshInstance3D
 	var antenna_l: MeshInstance3D
 	var antenna_r: MeshInstance3D
+	var siphon_mi: MeshInstance3D
 	var pos: Vector3 = Vector3.ZERO
 	var yaw: float = 0.0
 	var target_yaw: float = 0.0
+	var turn_rate := 0.0
+	var exposed := false
+	var in_tidal := false
+	var retreating := false
+	var route := PackedVector2Array()
+	var retry := 0.0
+	var descent := -1.0
 	var speed: float = 0.016
 	var base_speed: float = 0.016
 	var scale_factor: float = 1.0
@@ -37,10 +131,20 @@ class SnailAgent:
 	var anim_phase: float = 0.0
 	var prefer_shallow: bool = false
 	var smooth_up: Vector3 = Vector3.UP
+	var shelf_arc: ShelfArc = ShelfArc.new()
+	var directed_active: bool = false
+	var directed_route: Dictionary = {}
+	var directed_seg_idx: int = 0
+	var directed_wp_idx: int = 0
+	var directed_aligning: bool = false
+	var directed_goal: Vector3 = Vector3.ZERO
+	var directed_crossed: bool = false
 
 class PlecoAgent:
+	var glass := GlassTrip.new()
 	var root: Node3D
 	var body_mi: MeshInstance3D
+	var eye_mi: MeshInstance3D
 	var dorsal_fin: MeshInstance3D
 	var pec_l: MeshInstance3D
 	var pec_r: MeshInstance3D
@@ -69,25 +173,24 @@ var _snails: Array[SnailAgent] = []
 var _plecos: Array[PlecoAgent] = []
 var _caustics_mats: Array[ShaderMaterial] = []
 
-# Mesh caches keyed by bool (detailed vs low-poly)
-var _mesh_nerite_shell: Dictionary = {}
-var _mesh_mystery_shell: Dictionary = {}
-var _mesh_nerite_body: Dictionary = {}
-var _mesh_mystery_body: Dictionary = {}
-var _mesh_antenna: Dictionary = {}
-var _mesh_pleco_body: Dictionary = {}
-var _mesh_pleco_dorsal: Dictionary = {}
-var _mesh_pleco_pec_l: Dictionary = {}
-var _mesh_pleco_pec_r: Dictionary = {}
-var _mesh_pleco_caudal: Dictionary = {}
+# Mesh caches keyed by "<kind>_<det>"
+var _mesh_cache: Dictionary = {}
 
 var _mat_shell: Material = null
 var _mat_soft_body: Material = null
+var _mat_eye_gloss: StandardMaterial3D = null
 var _mat_pleco_armor: Material = null
 var _mat_pleco_fin: Material = null
 
+var _material_water_y: float = NAN
+
+
+# =============================================================================
+# Public API (Colony Lifecycle + Showroom & Release)
+# =============================================================================
 
 func setup(world: Node3D, shader_caustics: Shader, detailed: bool = true) -> void:
+	_material_water_y = NAN
 	_world = world
 	_shader_caustics = shader_caustics
 	_detailed = detailed
@@ -109,28 +212,206 @@ func set_detailed(value: bool) -> void:
 	_ensure_meshes(_detailed)
 	_apply_detail_to_materials()
 	for s: SnailAgent in _snails:
-		if s.kind == "nerite_snail":
-			s.shell_mi.mesh = _mesh_nerite_shell[_detailed] as ArrayMesh
-			s.body_mi.mesh = _mesh_nerite_body[_detailed] as ArrayMesh
-		else:
-			s.shell_mi.mesh = _mesh_mystery_shell[_detailed] as ArrayMesh
-			s.body_mi.mesh = _mesh_mystery_body[_detailed] as ArrayMesh
-		s.antenna_l.mesh = _mesh_antenna[_detailed] as ArrayMesh
-		s.antenna_r.mesh = _mesh_antenna[_detailed] as ArrayMesh
+		s.shell_mi.mesh = _get_mesh("shell_" + s.kind, _detailed)
+		s.shell_mi.position = _shell_offset_for_kind(s.kind, s.shell_mi.mesh)
+		s.body_mi.mesh = _get_mesh("body_" + s.kind, _detailed)
+		s.eye_mi.mesh = _get_mesh("eyes_" + s.kind, _detailed)
+		s.antenna_l.mesh = _get_mesh("antenna_" + s.kind, _detailed)
+		s.antenna_r.mesh = _get_mesh("antenna_" + s.kind, _detailed)
+		if s.siphon_mi != null:
+			s.siphon_mi.mesh = _get_mesh("siphon_assassin", _detailed)
 	for p: PlecoAgent in _plecos:
-		p.body_mi.mesh = _mesh_pleco_body[_detailed] as ArrayMesh
-		p.dorsal_fin.mesh = _mesh_pleco_dorsal[_detailed] as ArrayMesh
-		p.pec_l.mesh = _mesh_pleco_pec_l[_detailed] as ArrayMesh
-		p.pec_r.mesh = _mesh_pleco_pec_r[_detailed] as ArrayMesh
-		p.caudal_fin.mesh = _mesh_pleco_caudal[_detailed] as ArrayMesh
+		p.body_mi.mesh = _get_mesh("pleco_body", _detailed)
+		p.eye_mi.mesh = _get_mesh("pleco_eyes", _detailed)
+		p.dorsal_fin.mesh = _get_mesh("pleco_dorsal", _detailed)
+		p.pec_l.mesh = _get_mesh("pleco_pec_l", _detailed)
+		p.pec_r.mesh = _get_mesh("pleco_pec_r", _detailed)
+		p.caudal_fin.mesh = _get_mesh("pleco_caudal", _detailed)
 
 
 func set_edit_mode(on: bool) -> void:
 	_edit_mode = on
 	visible = not on
-	var wl: float = -10.0 if on else _get_water_level(_world)
+	var wl: float = -10.0 if on else _world.habitat.water_y
+	_sync_material_water_level(wl)
+
+
+func count_species(id: String) -> int:
+	if id == "pleco":
+		return _plecos.size()
+	var n: int = 0
+	for s: SnailAgent in _snails:
+		if s.kind == id:
+			n += 1
+	return n
+
+
+func add_snail(kind: String, cfg: Dictionary = {}) -> bool:
+	if kind not in ["nerite_snail", "mystery_snail", "assassin_snail"]:
+		return false
+	_ensure_meshes(_detailed)
+	if _mat_shell == null:
+		_build_materials()
+	var is_tidal: bool = _world.habitat.tidal
+	var half_x: float = _world.habitat.half_x
+	var half_z: float = _world.habitat.half_z
+	var sx: float
+	var sz: float
+	var prefer_shallow: bool = bool(cfg.get("shallow", _rng.randf() < 0.45))
+	if cfg.has("x") and cfg.has("z"):
+		sx = float(cfg["x"])
+		sz = float(cfg["z"])
+	else:
+		if is_tidal:
+			sx = _rng.randf_range(TIDAL_DROP_X + 0.24, half_x - 0.18) if prefer_shallow else _rng.randf_range(-half_x + 0.18, TIDAL_DROP_X - 0.24)
+		else:
+			sx = _rng.randf_range(-half_x + 0.22, half_x - 0.22)
+		sz = _rng.randf_range(-half_z + 0.18, half_z - 0.18)
+
+	var spec: Dictionary = {
+		"kind": kind,
+		"x": sx,
+		"z": sz,
+		"scale": float(cfg.get("scale", _rng.randf_range(0.95, 1.08))),
+		"shallow": prefer_shallow,
+	}
+	_spawn_single_snail(spec, _snails.size())
+	return true
+
+
+func build_preview(id: String, detailed: bool = true) -> Node3D:
+	_ensure_meshes(detailed)
+	var mat_shell_prev: StandardMaterial3D = _make_preview_material(0.24 if detailed else 0.52, 0.65 if detailed else 0.0)
+	var mat_soft_prev: StandardMaterial3D = _make_preview_material(0.56 if detailed else 0.78, 0.18 if detailed else 0.0)
+	var mat_armor_prev: StandardMaterial3D = _make_preview_material(0.46 if detailed else 0.72, 0.24 if detailed else 0.0)
+	var mat_fin_prev: StandardMaterial3D = _make_preview_fin_material(detailed)
+	var mat_eye_prev: StandardMaterial3D = _make_eye_material()
+
+	var root := Node3D.new()
+	root.name = "Preview_%s" % id
+
+	if id == "pleco":
+		var body_mi := MeshInstance3D.new()
+		body_mi.name = "Body"
+		body_mi.mesh = _get_mesh("pleco_body", detailed)
+		body_mi.material_override = mat_armor_prev
+		root.add_child(body_mi)
+
+		var eye_mi := MeshInstance3D.new()
+		eye_mi.name = "Eyes"
+		eye_mi.mesh = _get_mesh("pleco_eyes", detailed)
+		eye_mi.material_override = mat_eye_prev
+		root.add_child(eye_mi)
+
+		var dorsal := MeshInstance3D.new()
+		dorsal.name = "DorsalFin"
+		dorsal.mesh = _get_mesh("pleco_dorsal", detailed)
+		dorsal.material_override = mat_fin_prev
+		dorsal.position = Vector3(0.0, 0.027, 0.018)
+		root.add_child(dorsal)
+
+		var pec_l := MeshInstance3D.new()
+		pec_l.name = "PecL"
+		pec_l.mesh = _get_mesh("pleco_pec_l", detailed)
+		pec_l.material_override = mat_fin_prev
+		pec_l.position = Vector3(0.024, 0.008, 0.024)
+		root.add_child(pec_l)
+
+		var pec_r := MeshInstance3D.new()
+		pec_r.name = "PecR"
+		pec_r.mesh = _get_mesh("pleco_pec_r", detailed)
+		pec_r.material_override = mat_fin_prev
+		pec_r.position = Vector3(-0.024, 0.008, 0.024)
+		root.add_child(pec_r)
+
+		var caudal := MeshInstance3D.new()
+		caudal.name = "CaudalFin"
+		caudal.mesh = _get_mesh("pleco_caudal", detailed)
+		caudal.material_override = mat_fin_prev
+		caudal.position = Vector3(0.0, 0.013, -0.068)
+		root.add_child(caudal)
+		return root
+
+	var kind: String = id if id in ["nerite_snail", "mystery_snail", "assassin_snail"] else "nerite_snail"
+	var body_mi := MeshInstance3D.new()
+	body_mi.name = "Body"
+	body_mi.mesh = _get_mesh("body_" + kind, detailed)
+	body_mi.material_override = mat_soft_prev
+	root.add_child(body_mi)
+
+	var shell_mi := MeshInstance3D.new()
+	shell_mi.name = "Shell"
+	shell_mi.mesh = _get_mesh("shell_" + kind, detailed)
+	shell_mi.material_override = mat_shell_prev
+	shell_mi.position = _shell_offset_for_kind(kind, shell_mi.mesh)
+	root.add_child(shell_mi)
+
+	var eye_mi := MeshInstance3D.new()
+	eye_mi.name = "Eyes"
+	eye_mi.mesh = _get_mesh("eyes_" + kind, detailed)
+	eye_mi.material_override = mat_eye_prev
+	root.add_child(eye_mi)
+
+	var ant_pos: Vector3 = _antenna_offset_for_kind(kind)
+	var ant_l := MeshInstance3D.new()
+	ant_l.name = "AntennaL"
+	ant_l.mesh = _get_mesh("antenna_" + kind, detailed)
+	ant_l.material_override = mat_soft_prev
+	ant_l.position = Vector3(ant_pos.x, ant_pos.y, ant_pos.z)
+	ant_l.rotation = Vector3(-0.22, 0.51, 0.10)
+	root.add_child(ant_l)
+
+	var ant_r := MeshInstance3D.new()
+	ant_r.name = "AntennaR"
+	ant_r.mesh = _get_mesh("antenna_" + kind, detailed)
+	ant_r.material_override = mat_soft_prev
+	ant_r.position = Vector3(-ant_pos.x, ant_pos.y, ant_pos.z)
+	ant_r.rotation = Vector3(-0.22, -0.51, -0.10)
+	root.add_child(ant_r)
+
+	if kind == "assassin_snail":
+		var sip := MeshInstance3D.new()
+		sip.name = "Siphon"
+		sip.mesh = _get_mesh("siphon_assassin", detailed)
+		sip.material_override = mat_soft_prev
+		sip.position = Vector3(-0.009, 0.008, 0.014)
+		sip.rotation = Vector3(-0.22, 0.12, 0.0)
+		root.add_child(sip)
+
+	return root
+
+
+func animate_preview(root: Node3D, id: String, t: float) -> void:
+	if root == null:
+		return
+	if id == "pleco":
+		var caudal: Node3D = root.get_node_or_null("CaudalFin") as Node3D
+		var dorsal: Node3D = root.get_node_or_null("DorsalFin") as Node3D
+		var pec_l: Node3D = root.get_node_or_null("PecL") as Node3D
+		var pec_r: Node3D = root.get_node_or_null("PecR") as Node3D
+		if caudal != null:
+			caudal.rotation.y = sin(t * 3.8) * 0.22
+		if dorsal != null:
+			dorsal.rotation.x = -0.06 + sin(t * 1.4) * 0.09
+		if pec_l != null and pec_r != null:
+			var row_v: float = sin(t * 3.2) * 0.16
+			pec_l.rotation = Vector3(0.0, -row_v, 0.04 + sin(t * 1.6) * 0.04)
+			pec_r.rotation = Vector3(0.0, row_v, -0.04 - sin(t * 1.6) * 0.04)
+		return
+	var ant_l: Node3D = root.get_node_or_null("AntennaL") as Node3D
+	var ant_r: Node3D = root.get_node_or_null("AntennaR") as Node3D
+	if ant_l and ant_r:
+		ant_l.rotation.y = 0.51 + sin(t * 0.86) * 0.055
+		ant_r.rotation.y = -0.51 + sin(t * 0.74) * 0.055
+
+
+func _sync_material_water_level(wl: float) -> void:
+	if wl == _material_water_y:
+		return
+	_material_water_y = wl
 	for sm: ShaderMaterial in _caustics_mats:
-		sm.set_shader_parameter("water_level", wl)
+		if is_instance_valid(sm):
+			sm.set_shader_parameter("water_level", wl)
 
 
 func step(world: Node3D, dt: float) -> void:
@@ -140,18 +421,170 @@ func step(world: Node3D, dt: float) -> void:
 		_world = world
 	var clamped_dt: float = clampf(dt, 0.0001, 0.08)
 
-	var water_y: float = _get_water_level(_world)
-	for sm: ShaderMaterial in _caustics_mats:
-		sm.set_shader_parameter("water_level", water_y)
+	var water_y: float = _world.habitat.water_y
+	_sync_material_water_level(water_y)
 
-	var is_tidal: bool = _is_tidal_active(_world)
-	var half_x: float = _get_half_x(_world)
-	var half_z: float = _get_half_z(_world)
+	var is_tidal: bool = _world.habitat.tidal
+	var half_x: float = _world.habitat.half_x
+	var half_z: float = _world.habitat.half_z
 
 	for s: SnailAgent in _snails:
 		_step_snail(s, clamped_dt, is_tidal, water_y, half_x, half_z)
 	for p: PlecoAgent in _plecos:
 		_step_pleco(p, clamped_dt, is_tidal, water_y, half_x, half_z)
+
+
+func clear_foraging() -> void:
+	for s: SnailAgent in _snails:
+		s.directed_active = false
+		s.directed_route = {}
+		s.directed_seg_idx = 0
+		s.directed_wp_idx = 0
+		s.directed_aligning = false
+		s.shelf_arc.active = false
+
+
+func command_snail_route(s: SnailAgent, goal: Vector3) -> Dictionary:
+	if _world == null or s == null:
+		return {"ok": false, "reason": "no_world"}
+	var cap := Species.get_critter_profile(s.kind)
+	var plan: Dictionary = _world.nav_cache.plan_route(_world, s.pos, goal, cap, false)
+	if not bool(plan.get("ok", false)):
+		return plan
+	s.glass.active = false
+	s.retreating = false
+	s.descent = -1.0
+	s.is_paused = false
+	s.directed_active = true
+	s.directed_route = plan
+	s.directed_seg_idx = 0
+	s.directed_wp_idx = 0
+	s.directed_aligning = false
+	s.directed_goal = goal
+	s.directed_crossed = false
+	s.shelf_arc.active = false
+	return plan
+
+
+func _step_directed_snail(s: SnailAgent, dt: float, water_y: float) -> bool:
+	if not s.directed_active:
+		return false
+	var env: Habitat = _world.habitat
+	var cap := Species.get_critter_profile(s.kind)
+	var on_wall := s.shelf_arc.active
+	var desc_to_deep := on_wall and s.shelf_arc.direction < 0
+	var safety := ForageBrain.check_safety(env, s.pos, cap, on_wall, desc_to_deep)
+	if bool(safety.get("danger", false)):
+		if s.shelf_arc.active and s.shelf_arc.direction > 0:
+			s.shelf_arc.reverse_to_deep()
+		elif not s.shelf_arc.active and env.zone_of_x(s.pos.x) == "shallow":
+			s.directed_active = false
+			s.directed_route = {}
+			s.prefer_shallow = true
+			s.retreating = true
+			return false
+		elif not s.shelf_arc.active:
+			s.directed_active = false
+			s.directed_route = {}
+			return false
+
+	var pace := s.base_speed * 0.95
+	s.is_paused = false
+	s.turn_rate = 0.0
+	s.tuck_amount = move_toward(s.tuck_amount, 0.35 if s.pos.y > water_y - 0.015 else 0.0, dt * 0.65)
+
+	if s.shelf_arc.active:
+		var res := s.shelf_arc.step_crawler(env, pace, dt, 0.44)
+		s.pos = res.pos
+		s.smooth_up = res.up
+		s.speed = float(res.speed)
+		s.yaw = float(res.yaw)
+		s.target_yaw = s.yaw
+		s.root.transform = Transform3D((res.basis as Basis).scaled(Vector3.ONE * s.scale_factor), s.pos)
+		if bool(res.finished):
+			s.directed_crossed = true
+			s.prefer_shallow = bool(res.arrived_shallow)
+			if bool(res.arrived_deep) and bool(safety.get("danger", false)):
+				s.directed_active = false
+				s.directed_route = {}
+			else:
+				s.directed_seg_idx += 1
+				s.directed_wp_idx = 0
+		return true
+
+	var segs: Array = s.directed_route.get("segments", [])
+	if s.directed_seg_idx >= segs.size():
+		s.directed_active = false
+		s.directed_route = {}
+		s.speed = 0.0
+		return false
+
+	var seg: Dictionary = segs[s.directed_seg_idx]
+	var kind: String = String(seg.get("kind", ""))
+	if kind == "FLOOR":
+		var pts: PackedVector2Array = seg.get("points", PackedVector2Array())
+		var here := Vector2(s.pos.x, s.pos.z)
+		while s.directed_wp_idx < pts.size() - 1 and here.distance_to(pts[s.directed_wp_idx]) < 0.045:
+			s.directed_wp_idx += 1
+		if pts.is_empty() or (s.directed_wp_idx >= pts.size() - 1 and here.distance_to(pts[pts.size() - 1]) < 0.025):
+			s.directed_seg_idx += 1
+			s.directed_wp_idx = 0
+			return true
+		var wp: Vector2 = pts[s.directed_wp_idx]
+		var delta := wp - here
+		s.target_yaw = atan2(delta.x, delta.y)
+		s.yaw = rotate_toward(s.yaw, s.target_yaw, dt * 0.44)
+		var align := maxf(0.0, cos(angle_difference(s.yaw, s.target_yaw)))
+		s.speed = move_toward(s.speed, pace * align, s.base_speed * dt * 1.8)
+		var step_len := minf(delta.length(), s.speed * align * dt)
+		var offset := Vector3(delta.x, 0.0, delta.y).normalized() * step_len if delta.length() > 0.0001 else Vector3.ZERO
+		var next: Vector3 = _world.hardscape.slide(dt, s.pos, offset, 0.05, true)
+		if String(seg.get("zone", "")) == "shallow":
+			next.x = maxf(TIDAL_DROP_X + 0.02, next.x)
+		elif String(seg.get("zone", "")) == "deep":
+			next.x = minf(TIDAL_DROP_X - 0.06, next.x)
+		next.y = env.sand_y(next.x, next.z)
+		s.pos = next
+		s.smooth_up = s.smooth_up.slerp(env.sand_normal(next.x, next.z), 1.0 - exp(-dt * 6.0)).normalized()
+		_apply_surface_transform(s.root, s.pos, s.yaw, s.smooth_up, s.scale_factor)
+		return true
+
+	if kind == "CLIMB_UP" or kind == "CLIMB_DOWN":
+		var going_up := (kind == "CLIMB_UP")
+		var gz: float = float(seg["z"])
+		var deep_x: float = float(seg["deep_x"])
+		var shallow_x: float = float(seg["shallow_x"])
+		var entry_pt := Vector2(deep_x if going_up else shallow_x, gz)
+		var here := Vector2(s.pos.x, s.pos.z)
+		var to_entry := entry_pt - here
+		if to_entry.length() > 0.0008:
+			s.target_yaw = atan2(to_entry.x, to_entry.y)
+			s.yaw = rotate_toward(s.yaw, s.target_yaw, dt * 0.44)
+			var align := maxf(0.0, cos(angle_difference(s.yaw, s.target_yaw)))
+			var step_len := minf(to_entry.length(), pace * align * dt)
+			var next_xz := here + to_entry.normalized() * step_len
+			s.pos = Vector3(next_xz.x, env.sand_y(next_xz.x, next_xz.y), next_xz.y)
+			s.smooth_up = s.smooth_up.slerp(env.sand_normal(s.pos.x, s.pos.z), 1.0 - exp(-dt * 6.0)).normalized()
+			_apply_surface_transform(s.root, s.pos, s.yaw, s.smooth_up, s.scale_factor)
+			return true
+		var want_yaw := PI * 0.5 if going_up else -PI * 0.5
+		s.target_yaw = want_yaw
+		s.yaw = rotate_toward(s.yaw, want_yaw, dt * 0.44)
+		s.speed = 0.0
+		_apply_surface_transform(s.root, s.pos, s.yaw, s.smooth_up, s.scale_factor)
+		if absf(angle_difference(s.yaw, want_yaw)) < 0.015:
+			s.pos = Vector3(entry_pt.x, env.deep_sand_y(entry_pt.x, entry_pt.y) if going_up else env.shallow_sand_y(entry_pt.x, entry_pt.y), entry_pt.y)
+			s.shelf_arc.begin(
+				env, gz, going_up,
+				0.055 * s.scale_factor,
+				absf(TIDAL_DROP_X - deep_x),
+				absf(shallow_x - TIDAL_DROP_X),
+				0.0, 1.0
+			)
+		return true
+
+	s.directed_active = false
+	return false
 
 
 # =============================================================================
@@ -173,7 +606,7 @@ func _make_critter_material(roughness: float, albedo_scale: float, caustic_str: 
 		sm.set_shader_parameter("roughness_val", roughness)
 		sm.set_shader_parameter("albedo_scale", albedo_scale)
 		sm.set_shader_parameter("caustic_strength", caustic_str)
-		sm.set_shader_parameter("water_level", _get_water_level(_world))
+		sm.set_shader_parameter("water_level", _world.habitat.water_y if _world else 1.32)
 		sm.set_shader_parameter("facet_blend", facet)
 		sm.set_shader_parameter("surface_kind", 0)
 		_caustics_mats.append(sm)
@@ -185,49 +618,96 @@ func _make_critter_material(roughness: float, albedo_scale: float, caustic_str: 
 	return std
 
 
+func _make_preview_material(roughness: float, clearcoat_val: float) -> StandardMaterial3D:
+	var std := StandardMaterial3D.new()
+	std.vertex_color_use_as_albedo = true
+	std.roughness = roughness
+	std.metallic = 0.03
+	std.clearcoat_enabled = clearcoat_val > 0.01
+	std.clearcoat = clearcoat_val
+	std.clearcoat_roughness = 0.16
+	return std
+
+
+func _make_preview_fin_material(detailed: bool) -> StandardMaterial3D:
+	var std := StandardMaterial3D.new()
+	std.vertex_color_use_as_albedo = true
+	std.roughness = 0.34 if detailed else 0.56
+	std.cull_mode = BaseMaterial3D.CULL_DISABLED
+	std.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	std.emission_enabled = true
+	std.emission = Color(0.18, 0.14, 0.08)
+	std.emission_energy_multiplier = 0.22
+	return std
+
+
+func _make_eye_material() -> StandardMaterial3D:
+	var std := StandardMaterial3D.new()
+	std.vertex_color_use_as_albedo = true
+	std.roughness = 0.05
+	std.metallic = 0.06
+	std.clearcoat_enabled = true
+	std.clearcoat = 1.0
+	std.clearcoat_roughness = 0.04
+	return std
+
+
 func _build_materials() -> void:
-	var f_smooth: float = 0.22 if _detailed else 1.0
-	var f_armor: float = 0.32 if _detailed else 1.0
-	_mat_shell = _make_critter_material(0.34, 0.96, 0.42, f_smooth)
-	_mat_soft_body = _make_critter_material(0.74, 0.92, 0.30, f_smooth)
-	_mat_pleco_armor = _make_critter_material(0.62, 0.92, 0.38, f_armor)
-	_mat_pleco_fin = _make_critter_material(0.54, 0.94, 0.34, f_smooth)
+	var f_smooth: float = 0.10 if _detailed else 0.85
+	var f_armor: float = 0.20 if _detailed else 0.88
+	_mat_shell = _make_critter_material(0.24, 0.98, 0.28, f_smooth)
+	_mat_soft_body = _make_critter_material(0.62, 0.95, 0.22, f_smooth)
+	_mat_eye_gloss = _make_eye_material()
+	_mat_pleco_armor = _make_critter_material(0.50, 0.96, 0.26, f_armor)
+	_mat_pleco_fin = _make_preview_fin_material(_detailed)
 
 
 func _apply_detail_to_materials() -> void:
-	var f_smooth: float = 0.22 if _detailed else 1.0
-	var f_armor: float = 0.32 if _detailed else 1.0
+	var f_smooth: float = 0.10 if _detailed else 0.85
+	var f_armor: float = 0.20 if _detailed else 0.88
 	if _mat_shell is ShaderMaterial:
 		(_mat_shell as ShaderMaterial).set_shader_parameter("facet_blend", f_smooth)
 	if _mat_soft_body is ShaderMaterial:
 		(_mat_soft_body as ShaderMaterial).set_shader_parameter("facet_blend", f_smooth)
 	if _mat_pleco_armor is ShaderMaterial:
 		(_mat_pleco_armor as ShaderMaterial).set_shader_parameter("facet_blend", f_armor)
-	if _mat_pleco_fin is ShaderMaterial:
-		(_mat_pleco_fin as ShaderMaterial).set_shader_parameter("facet_blend", f_smooth)
+	if _mat_pleco_fin is StandardMaterial3D:
+		(_mat_pleco_fin as StandardMaterial3D).roughness = 0.34 if _detailed else 0.56
+
+
+func _get_mesh(key: String, det: bool) -> ArrayMesh:
+	var full_key: String = "%s_%s" % [key, "hi" if det else "lo"]
+	if not _mesh_cache.has(full_key):
+		_ensure_meshes(det)
+	return _mesh_cache[full_key] as ArrayMesh
 
 
 func _ensure_meshes(det: bool) -> void:
-	if not _mesh_nerite_shell.has(det):
-		_mesh_nerite_shell[det] = _build_snail_shell_mesh(true, det)
-	if not _mesh_mystery_shell.has(det):
-		_mesh_mystery_shell[det] = _build_snail_shell_mesh(false, det)
-	if not _mesh_nerite_body.has(det):
-		_mesh_nerite_body[det] = _build_snail_body_mesh(true, det)
-	if not _mesh_mystery_body.has(det):
-		_mesh_mystery_body[det] = _build_snail_body_mesh(false, det)
-	if not _mesh_antenna.has(det):
-		_mesh_antenna[det] = _build_snail_antenna_mesh(det)
-	if not _mesh_pleco_body.has(det):
-		_mesh_pleco_body[det] = _build_pleco_body_mesh(det)
-	if not _mesh_pleco_dorsal.has(det):
-		_mesh_pleco_dorsal[det] = _build_pleco_dorsal_fin_mesh(det)
-	if not _mesh_pleco_pec_l.has(det):
-		_mesh_pleco_pec_l[det] = _build_pleco_pectoral_fin_mesh(1.0, det)
-	if not _mesh_pleco_pec_r.has(det):
-		_mesh_pleco_pec_r[det] = _build_pleco_pectoral_fin_mesh(-1.0, det)
-	if not _mesh_pleco_caudal.has(det):
-		_mesh_pleco_caudal[det] = _build_pleco_caudal_fin_mesh(det)
+	var tag: String = "hi" if det else "lo"
+	if _mesh_cache.has("shell_nerite_snail_" + tag):
+		return
+	for k: String in ["nerite_snail", "mystery_snail", "assassin_snail"]:
+		_mesh_cache["shell_%s_%s" % [k, tag]] = _build_snail_shell_mesh(k, det)
+		_mesh_cache["body_%s_%s" % [k, tag]] = _build_snail_body_mesh(k, det)
+		_mesh_cache["eyes_%s_%s" % [k, tag]] = _build_snail_eyes_mesh(k, det)
+		_mesh_cache["antenna_%s_%s" % [k, tag]] = _build_snail_antenna_mesh(k, det)
+	_mesh_cache["siphon_assassin_" + tag] = _build_assassin_siphon_mesh(det)
+	_mesh_cache["pleco_body_" + tag] = _build_pleco_body_mesh(det)
+	_mesh_cache["pleco_eyes_" + tag] = _build_pleco_eyes_mesh(det)
+	_mesh_cache["pleco_dorsal_" + tag] = _build_pleco_dorsal_fin_mesh(det)
+	_mesh_cache["pleco_pec_l_" + tag] = _build_pleco_pectoral_fin_mesh(1.0, det)
+	_mesh_cache["pleco_pec_r_" + tag] = _build_pleco_pectoral_fin_mesh(-1.0, det)
+	_mesh_cache["pleco_caudal_" + tag] = _build_pleco_caudal_fin_mesh(det)
+
+
+func _shell_offset_for_kind(kind: String, mesh: Mesh) -> Vector3:
+	var origin := Vector3(0,0.004,-0.005)
+	if kind == "assassin_snail": origin = Vector3(0,0.004,0.003)
+	return origin + Vector3(mesh.get_meta("contact_xz"))
+
+
+func _antenna_offset_for_kind(_kind: String) -> Vector3:
+	return Vector3(0.0046,0.014,0.021)
 
 
 # =============================================================================
@@ -235,349 +715,565 @@ func _ensure_meshes(det: bool) -> void:
 # =============================================================================
 
 func _spawn_snails() -> void:
-	# 2 × Nerite Snail (斑马螺) + 2 × Golden Mystery Snail (黄金苹果螺)
 	var specs: Array[Dictionary] = [
 		{"kind": "nerite_snail", "x": -0.68, "z": 0.42, "scale": 0.96, "shallow": false},
-		{"kind": "nerite_snail", "x": 0.56, "z": -0.24, "scale": 1.06, "shallow": true},
+		{"kind": "nerite_snail", "x": _world.habitat.half_x - 0.13, "z": 0.08, "scale": 1.06, "shallow": true},
 		{"kind": "mystery_snail", "x": -0.32, "z": -0.34, "scale": 0.98, "shallow": false},
 		{"kind": "mystery_snail", "x": 0.84, "z": 0.30, "scale": 1.08, "shallow": true},
+		{"kind": "assassin_snail", "x": -0.18, "z": 0.36, "scale": 1.02, "shallow": false},
+		{"kind": "assassin_snail", "x": 0.38, "z": 0.16, "scale": 0.96, "shallow": true},
 	]
 	for i: int in range(specs.size()):
-		var spec: Dictionary = specs[i]
-		var s := SnailAgent.new()
-		s.kind = str(spec["kind"])
-		s.scale_factor = float(spec["scale"])
-		s.prefer_shallow = bool(spec["shallow"])
-		s.base_speed = _rng.randf_range(0.013, 0.022) if s.kind == "nerite_snail" else _rng.randf_range(0.016, 0.026)
-		s.speed = s.base_speed
-		s.yaw = _rng.randf_range(0.0, TAU)
-		s.target_yaw = s.yaw
-		s.move_timer = _rng.randf_range(4.0, 9.0)
-		s.anim_phase = _rng.randf_range(0.0, TAU)
+		_spawn_single_snail(specs[i], i)
 
-		var sx: float = float(spec["x"])
-		var sz: float = float(spec["z"])
-		var sy: float = _get_sand_height(_world, sx, sz)
-		s.pos = Vector3(sx, sy, sz)
-		s.smooth_up = _get_sand_normal(_world, sx, sz)
 
-		var root := Node3D.new()
-		root.name = "%s_%d" % [s.kind, i]
-		add_child(root)
-		s.root = root
+func _spawn_single_snail(spec: Dictionary, idx: int) -> void:
+	var s := SnailAgent.new()
+	s.kind = str(spec["kind"])
+	s.glass.wait = 0.5 if idx == 1 else (42.0 if idx == 0 else _rng.randf_range(12.0, 52.0))
+	s.scale_factor = float(spec["scale"])
+	s.prefer_shallow = bool(spec["shallow"])
+	s.in_tidal = _world.habitat.tidal
+	if s.kind == "nerite_snail":
+		s.base_speed = _rng.randf_range(0.013, 0.021)
+	elif s.kind == "assassin_snail":
+		s.base_speed = _rng.randf_range(0.018, 0.028)
+	else:
+		s.base_speed = _rng.randf_range(0.016, 0.026)
+	s.speed = s.base_speed
+	s.yaw = _rng.randf_range(0.0, TAU)
+	s.target_yaw = s.yaw
+	s.move_timer = _rng.randf_range(4.0, 9.0)
+	s.anim_phase = _rng.randf_range(0.0, TAU)
 
-		var body_mi := MeshInstance3D.new()
-		body_mi.mesh = (_mesh_nerite_body[_detailed] if s.kind == "nerite_snail" else _mesh_mystery_body[_detailed]) as ArrayMesh
-		body_mi.material_override = _mat_soft_body
-		root.add_child(body_mi)
-		s.body_mi = body_mi
+	var sx: float = float(spec["x"])
+	var sz: float = float(spec["z"])
+	var sy: float = _world.habitat.sand_y(sx, sz)
+	s.pos = Vector3(sx, sy, sz)
+	s.smooth_up = _world.habitat.sand_normal(sx, sz)
 
-		var shell_mi := MeshInstance3D.new()
-		shell_mi.mesh = (_mesh_nerite_shell[_detailed] if s.kind == "nerite_snail" else _mesh_mystery_shell[_detailed]) as ArrayMesh
-		shell_mi.material_override = _mat_shell
-		if s.kind == "nerite_snail":
-			shell_mi.position = Vector3(0.0, 0.004, -0.003)
-			shell_mi.rotation = Vector3.ZERO
-		else:
-			shell_mi.position = Vector3(0.0, 0.005, -0.004)
-			shell_mi.rotation = Vector3.ZERO
-		root.add_child(shell_mi)
-		s.shell_mi = shell_mi
+	var root := Node3D.new()
+	root.name = "%s_%d" % [s.kind, idx]
+	add_child(root)
+	s.root = root
 
-		var ant_z: float = 0.020 if s.kind == "nerite_snail" else 0.026
-		var ant_y: float = 0.006 if s.kind == "nerite_snail" else 0.008
-		var ant_x: float = 0.005 if s.kind == "nerite_snail" else 0.0065
+	var body_mi := MeshInstance3D.new()
+	body_mi.mesh = _get_mesh("body_" + s.kind, _detailed)
+	body_mi.material_override = _mat_soft_body
+	root.add_child(body_mi)
+	s.body_mi = body_mi
 
-		var ant_l := MeshInstance3D.new()
-		ant_l.mesh = _mesh_antenna[_detailed] as ArrayMesh
-		ant_l.material_override = _mat_soft_body
-		ant_l.position = Vector3(ant_x, ant_y, ant_z)
-		root.add_child(ant_l)
-		s.antenna_l = ant_l
+	var shell_mi := MeshInstance3D.new()
+	shell_mi.mesh = _get_mesh("shell_" + s.kind, _detailed)
+	shell_mi.material_override = _mat_shell
+	shell_mi.position = _shell_offset_for_kind(s.kind, shell_mi.mesh)
+	root.add_child(shell_mi)
+	s.shell_mi = shell_mi
 
-		var ant_r := MeshInstance3D.new()
-		ant_r.mesh = _mesh_antenna[_detailed] as ArrayMesh
-		ant_r.material_override = _mat_soft_body
-		ant_r.position = Vector3(-ant_x, ant_y, ant_z)
-		root.add_child(ant_r)
-		s.antenna_r = ant_r
+	var eye_mi := MeshInstance3D.new()
+	eye_mi.mesh = _get_mesh("eyes_" + s.kind, _detailed)
+	eye_mi.material_override = _mat_eye_gloss
+	root.add_child(eye_mi)
+	s.eye_mi = eye_mi
 
-		_apply_surface_transform(s.root, s.pos, s.yaw, s.smooth_up, s.scale_factor)
-		_snails.append(s)
+	var ant_pos: Vector3 = _antenna_offset_for_kind(s.kind)
+	var ant_l := MeshInstance3D.new()
+	ant_l.mesh = _get_mesh("antenna_" + s.kind, _detailed)
+	ant_l.material_override = _mat_soft_body
+	ant_l.position = Vector3(ant_pos.x, ant_pos.y, ant_pos.z)
+	root.add_child(ant_l)
+	s.antenna_l = ant_l
+
+	var ant_r := MeshInstance3D.new()
+	ant_r.mesh = _get_mesh("antenna_" + s.kind, _detailed)
+	ant_r.material_override = _mat_soft_body
+	ant_r.position = Vector3(-ant_pos.x, ant_pos.y, ant_pos.z)
+	root.add_child(ant_r)
+	s.antenna_r = ant_r
+
+	if s.kind == "assassin_snail":
+		var sip := MeshInstance3D.new()
+		sip.mesh = _get_mesh("siphon_assassin", _detailed)
+		sip.material_override = _mat_soft_body
+		sip.position = Vector3(-0.009, 0.008, 0.014)
+		root.add_child(sip)
+		s.siphon_mi = sip
+
+	_apply_surface_transform(s.root, s.pos, s.yaw, s.smooth_up, s.scale_factor)
+	_snails.append(s)
 
 
 func _spawn_plecos() -> void:
-	# 2 × Bristlenose Pleco (胡子异形 / 清道夫, ~0.18m long)
 	var specs: Array[Dictionary] = [
 		{"x": -0.52, "z": 0.26, "yaw": 0.45, "scale": 0.96, "rest": 3.5},
 		{"x": -0.96, "z": -0.18, "yaw": -1.15, "scale": 1.05, "rest": 6.5},
 	]
 	for i: int in range(specs.size()):
-		var spec: Dictionary = specs[i]
-		var p := PlecoAgent.new()
-		p.scale_factor = float(spec["scale"])
-		p.yaw = float(spec["yaw"])
-		p.state = "rest"
-		p.state_timer = float(spec["rest"])
-		p.swim_phase = _rng.randf_range(0.0, TAU)
-		p.flare_phase = _rng.randf_range(0.0, TAU)
+		add_pleco(specs[i])
 
-		var px: float = float(spec["x"])
-		var pz: float = float(spec["z"])
-		var py: float = _get_sand_height(_world, px, pz)
-		p.pos = Vector3(px, py, pz)
-		p.target_pos = p.pos
-		p.smooth_up = _get_sand_normal(_world, px, pz)
 
-		var root := Node3D.new()
-		root.name = "pleco_%d" % i
-		add_child(root)
-		p.root = root
+func add_pleco(spec: Dictionary) -> void:
+	_ensure_meshes(_detailed)
+	if _mat_pleco_armor == null:
+		_build_materials()
+	var p := PlecoAgent.new()
+	p.scale_factor = float(spec.get("scale", 1.0))
+	p.yaw = float(spec.get("yaw", 0.0))
+	p.state = "rest"
+	p.state_timer = float(spec.get("rest", 3.0))
+	p.glass.wait = 1.0 if _plecos.is_empty() else _rng.randf_range(11,24)
+	p.swim_phase = _rng.randf_range(0.0, TAU)
+	p.flare_phase = _rng.randf_range(0.0, TAU)
 
-		var body_mi := MeshInstance3D.new()
-		body_mi.mesh = _mesh_pleco_body[_detailed] as ArrayMesh
-		body_mi.material_override = _mat_pleco_armor
-		root.add_child(body_mi)
-		p.body_mi = body_mi
+	var px: float = float(spec.get("x", -0.5))
+	var pz: float = float(spec.get("z", 0.1))
+	var py: float = _world.habitat.sand_y(px, pz)
+	p.pos = Vector3(px, py, pz)
+	p.target_pos = p.pos
+	p.smooth_up = _world.habitat.sand_normal(px, pz)
 
-		var dorsal := MeshInstance3D.new()
-		dorsal.mesh = _mesh_pleco_dorsal[_detailed] as ArrayMesh
-		dorsal.material_override = _mat_pleco_fin
-		dorsal.position = Vector3(0.0, 0.028, 0.020)
-		root.add_child(dorsal)
-		p.dorsal_fin = dorsal
+	var root := Node3D.new()
+	root.name = "pleco_%d" % _plecos.size()
+	add_child(root)
+	p.root = root
 
-		var pec_l := MeshInstance3D.new()
-		pec_l.mesh = _mesh_pleco_pec_l[_detailed] as ArrayMesh
-		pec_l.material_override = _mat_pleco_fin
-		pec_l.position = Vector3(0.024, 0.008, 0.024)
-		root.add_child(pec_l)
-		p.pec_l = pec_l
+	var body_mi := MeshInstance3D.new()
+	body_mi.mesh = _get_mesh("pleco_body", _detailed)
+	body_mi.material_override = _mat_pleco_armor
+	root.add_child(body_mi)
+	p.body_mi = body_mi
 
-		var pec_r := MeshInstance3D.new()
-		pec_r.mesh = _mesh_pleco_pec_r[_detailed] as ArrayMesh
-		pec_r.material_override = _mat_pleco_fin
-		pec_r.position = Vector3(-0.024, 0.008, 0.024)
-		root.add_child(pec_r)
-		p.pec_r = pec_r
+	var eye_mi := MeshInstance3D.new()
+	eye_mi.mesh = _get_mesh("pleco_eyes", _detailed)
+	eye_mi.material_override = _mat_eye_gloss
+	root.add_child(eye_mi)
+	p.eye_mi = eye_mi
 
-		var caudal := MeshInstance3D.new()
-		caudal.mesh = _mesh_pleco_caudal[_detailed] as ArrayMesh
-		caudal.material_override = _mat_pleco_fin
-		caudal.position = Vector3(0.0, 0.013, -0.068)
-		root.add_child(caudal)
-		p.caudal_fin = caudal
+	var dorsal := MeshInstance3D.new()
+	dorsal.mesh = _get_mesh("pleco_dorsal", _detailed)
+	dorsal.material_override = _mat_pleco_fin
+	dorsal.position = Vector3(0.0, 0.027, 0.018)
+	root.add_child(dorsal)
+	p.dorsal_fin = dorsal
 
-		_apply_surface_transform(p.root, p.pos, p.yaw, p.smooth_up, p.scale_factor)
-		_plecos.append(p)
+	var pec_l := MeshInstance3D.new()
+	pec_l.mesh = _get_mesh("pleco_pec_l", _detailed)
+	pec_l.material_override = _mat_pleco_fin
+	pec_l.position = Vector3(0.024, 0.008, 0.024)
+	root.add_child(pec_l)
+	p.pec_l = pec_l
+
+	var pec_r := MeshInstance3D.new()
+	pec_r.mesh = _get_mesh("pleco_pec_r", _detailed)
+	pec_r.material_override = _mat_pleco_fin
+	pec_r.position = Vector3(-0.024, 0.008, 0.024)
+	root.add_child(pec_r)
+	p.pec_r = pec_r
+
+	var caudal := MeshInstance3D.new()
+	caudal.mesh = _get_mesh("pleco_caudal", _detailed)
+	caudal.material_override = _mat_pleco_fin
+	caudal.position = Vector3(0.0, 0.013, -0.068)
+	root.add_child(caudal)
+	p.caudal_fin = caudal
+
+	_apply_surface_transform(p.root, p.pos, p.yaw, p.smooth_up, p.scale_factor)
+	_plecos.append(p)
 
 
 # =============================================================================
-# Dual-Tank World Queries (Rectangular Tank + Tidal Tank)
+# Dual-Tank World Queries
 # =============================================================================
-
-func _is_tidal_active(world: Node3D) -> bool:
-	if world == null:
-		return false
-	var tt: Variant = world.get("tidal_tank")
-	if tt != null and tt is Node3D:
-		return bool(tt.get("active"))
-	return false
-
-
-func _get_water_level(world: Node3D) -> float:
-	if world == null:
-		return DEFAULT_WATER_LEVEL
-	var tt: Variant = world.get("tidal_tank")
-	if tt != null and tt is Node3D and bool(tt.get("active")):
-		return float(tt.get("water_y"))
-	return DEFAULT_WATER_LEVEL
-
-
-func _get_half_x(world: Node3D) -> float:
-	if world == null:
-		return DEFAULT_HALF_X
-	var hx: Variant = world.get("tank_half_x")
-	if hx != null:
-		return float(hx)
-	return DEFAULT_HALF_X
-
-
-func _get_half_z(world: Node3D) -> float:
-	if world == null:
-		return DEFAULT_HALF_Z
-	var hz: Variant = world.get("tank_half_z")
-	if hz != null:
-		return float(hz)
-	return DEFAULT_HALF_Z
-
-
-func _get_sand_height(world: Node3D, x: float, z: float) -> float:
-	if world != null:
-		var tt: Variant = world.get("tidal_tank")
-		if tt != null and tt is Node3D and bool(tt.get("active")):
-			return float(tt.call("sand_height_at", x, z))
-		var des: Variant = world.get("designer")
-		if des != null and des is Node3D and des.has_method("get_sand_height_at"):
-			return float(des.call("get_sand_height_at", x, z))
-	# Fallback gentle dune floor
-	return 0.12 + 0.012 * sin(x * 2.1 + z * 1.7)
-
-
-func _get_sand_normal(world: Node3D, x: float, z: float) -> Vector3:
-	var eps: float = 0.04
-	var x_min: float = x - eps
-	var x_max: float = x + eps
-	# Avoid sampling across the vertical tidal drop-off cliff
-	if _is_tidal_active(world):
-		if x < TIDAL_DROP_X and x_max >= TIDAL_DROP_X:
-			x_max = TIDAL_DROP_X - 0.01
-		elif x >= TIDAL_DROP_X and x_min < TIDAL_DROP_X:
-			x_min = TIDAL_DROP_X + 0.01
-	var dx: float = maxf(x_max - x_min, 0.01)
-	var hx0: float = _get_sand_height(world, x_min, z)
-	var hx1: float = _get_sand_height(world, x_max, z)
-	var hz0: float = _get_sand_height(world, x, z - eps)
-	var hz1: float = _get_sand_height(world, x, z + eps)
-	var n := Vector3(-(hx1 - hx0) / dx, 1.0, -(hz1 - hz0) / (2.0 * eps)).normalized()
-	return n
-
 
 func _compute_obstacle_repulsion(pos: Vector3, clearance: float) -> Vector2:
-	if _world == null or _is_tidal_active(_world):
+	if _world == null:
 		return Vector2.ZERO
-	var obs_v: Variant = _world.get("obstacles")
-	if obs_v == null or not (obs_v is Array):
-		return Vector2.ZERO
-	var obs_arr: Array = obs_v as Array
-	var push := Vector2.ZERO
-	for item: Variant in obs_arr:
-		if not (item is Dictionary):
-			continue
-		var d: Dictionary = item as Dictionary
-		var opos: Vector3 = d["pos"] as Vector3
-		var rad: float = float(d["r"]) * 0.72 + clearance
-		var delta := Vector2(pos.x - opos.x, pos.z - opos.z)
-		var dist: float = delta.length()
-		if dist < rad and dist > 0.001:
-			push += (delta / dist) * ((rad - dist) / rad)
-	return push
+	return _world.hardscape.ground_push(pos,clearance)
 
 
 # =============================================================================
 # Critter AI & Animation Step
 # =============================================================================
 
-func _step_snail(s: SnailAgent, dt: float, is_tidal: bool, water_y: float, half_x: float, half_z: float) -> void:
-	s.anim_phase += dt * (2.6 if s.kind == "mystery_snail" else 2.1)
+# Treat the floor and a pane as two local surfaces sharing a horizontal edge.
+# A trip has two parallel lanes joined by a semicircle on the glass.
+func _plan_glass(a, tidal: bool, water: float, hx: float, hz: float) -> bool:
+	var g: GlassTrip = a.glass
+	var fish := a is PlecoAgent
+	var pad: float = (0.13 if fish else 0.05) * a.scale_factor
+	var radius := _rng.randf_range(0.092,0.14) if fish else _rng.randf_range(0.034,0.073)
+	var limit := minf(water, 0.80) if tidal else water
+	var start: Vector3 = a.pos
+	start.y = 0
+	if tidal and start.x > TIDAL_DROP_X - 0.26: return false
+	var best := INF
+	for outward in [Vector3.RIGHT, Vector3.LEFT, Vector3.BACK, Vector3.FORWARD]:
+		if tidal and outward == Vector3.RIGHT: continue
+		var gap: float = (hx if outward.x else hz) - start.dot(outward) - 0.001
+		if gap >= best or gap < pad: continue
+		var edge: Vector3 = start + outward * gap
+		var side: Vector3 = Vector3.UP.cross(outward)
+		if side.dot(edge) > 0: side = -side
+		for direction in [side, -side]:
+			var exit: Vector3 = edge + direction * radius * 2
+			var lane_limit := (hz if outward.x else hx) - pad - 0.035
+			if maxf(absf(edge.dot(side)),absf(exit.dot(side))) > lane_limit: continue
+			if tidal and exit.x > TIDAL_DROP_X - 0.24: continue
+			var base: float = _world.habitat.sand_y(edge.x,edge.z)
+			var end_base: float = _world.habitat.sand_y(exit.x,exit.z)
+			var ceiling := limit - pad - radius - 0.045
+			if ceiling < maxf(base,end_base) + pad + 0.06: continue
+			# Check both floor lanes before committing, including the filter intake.
+			var clear := true
+			var steps := ceili(gap / 0.065)
+			for i in range(steps + 1):
+				var probe := start.lerp(edge,float(i)/steps)
+				if _compute_obstacle_repulsion(probe,pad).length_squared() > 0.01:
+					clear = false
+					break
+			for i in 5:
+				var probe: Vector3 = exit - outward * 0.055 * i
+				if _compute_obstacle_repulsion(probe,pad).length_squared() > 0.01:
+					clear = false
+					break
+			if not clear: continue
+			best = gap
+			g.outward = outward
+			g.side = direction
+			g.edge = edge
+			g.base = base
+			g.end_base = end_base
+			g.top = minf(ceiling,maxf(base,end_base) + _rng.randf_range(0.32,0.72))
+			break
+	if best == INF: return false
+	g.size = Vector2(hx,hz)
+	g.tidal = tidal
+	g.radius = radius
+	g.pad = pad
+	g.gap = best
+	g.distance = 0
+	g.pause = _rng.randf_range(0.8,4.8)
+	g.stop_at = _rng.randf_range(0.18,0.94)
+	g.pace = _rng.randf_range(0.78,1.12)
+	g.active = true
+	return true
 
-	# Keep snails clear of tank glass and the tidal drop-off cliff
+
+func _step_glass(a, dt: float, tidal: bool, water: float, hx: float, hz: float) -> bool:
+	var g: GlassTrip = a.glass
+	var fish := a is PlecoAgent
+	if g.active and (g.tidal != tidal or g.size != Vector2(hx,hz) or water < g.top + g.radius + g.pad):
+		# The editor replaced the tank. Discard the old pane in its entirety.
+		g.active = false
+		g.wait = 2.0
+		a.pos.x = clampf(a.pos.x, -hx+0.2, hx-0.2)
+		a.pos.z = clampf(a.pos.z, -hz+0.2, hz-0.2)
+		a.pos.y = _world.habitat.sand_y(a.pos.x,a.pos.z)
+		a.smooth_up = Vector3.UP
+	if not g.active:
+		g.wait -= dt
+		if g.wait > 0 or (fish and a.state != "rest"): return false
+		g.wait = _rng.randf_range(6,12)
+		if not _plan_glass(a,tidal,water,hx,hz): return false
+
+	var speed: float = 0.18 if fish else a.base_speed * 1.35
+	speed *= g.pace
+	var yaw := atan2(g.outward.x,g.outward.z)
+	var approach := g.gap - g.pad
+	var climb := approach + PI * 0.5 * g.pad
+	var turn := climb + g.top - g.base - g.pad
+	var descent := turn + PI * g.radius
+	var landing := descent + g.top - g.end_base - g.pad
+	var floor_start := landing + PI * 0.5 * g.pad
+	var moving := true
+	if g.distance == 0:
+		a.yaw = rotate_toward(a.yaw,yaw,dt * (3.0 if fish else 0.55))
+		moving = absf(angle_difference(a.yaw,yaw)) < 0.001
+	if g.distance >= lerpf(climb,turn,g.stop_at) and g.pause > 0:
+		g.pause -= dt
+		moving = false
+	if moving: g.distance += speed * dt
+	var d := g.distance
+	var edge := g.edge
+	var normal := -g.outward
+	var forward := Vector3.UP
+	if d >= descent:
+		edge += g.side * (2*g.radius)
+		forward = Vector3.DOWN
+	if d < approach or d >= floor_start:
+		var returning := d >= floor_start
+		var inset := g.pad + d - floor_start if returning else g.gap - d
+		var pos := edge - g.outward * inset
+		var ground: float = _world.habitat.sand_y(pos.x,pos.z)
+		var blend := smoothstep(g.pad,g.pad+0.08,inset)
+		pos.y = lerpf(g.end_base if returning else g.base, ground, blend)
+		# Allow a resting fish to settle from the previous swim.
+		pos.y = move_toward(a.pos.y,pos.y,dt * 0.28)
+		a.pos = pos
+		if returning: a.yaw = yaw + PI
+		a.smooth_up = Vector3.UP.lerp(_world.habitat.sand_normal(pos.x,pos.z),blend).normalized()
+		_apply_surface_transform(a.root,pos,a.yaw,a.smooth_up,a.scale_factor)
+		if returning and inset >= (0.23 if fish else 0.16):
+			g.active = false
+			g.wait = _rng.randf_range(24,55) if fish else _rng.randf_range(54,108)
+			if fish:
+				a.state_timer = 2.0
+			else:
+				a.target_yaw = a.yaw
+				a.turn_rate = 0.0
+				a.move_timer = 6.0
+				a.is_paused = false
+	else:
+		if d < climb or d >= landing:
+			# Pivot from horizontal to vertical with room for nose and tail.
+			var leaving := d >= landing
+			var angle := (floor_start-d if leaving else d-approach) / g.pad
+			normal = Vector3.UP*cos(angle) - g.outward*sin(angle)
+			forward = (g.outward*cos(angle) + Vector3.UP*sin(angle)) * (-1 if leaving else 1)
+			a.pos = edge - g.outward * (g.pad*cos(angle))
+			a.pos.y = (g.end_base if leaving else g.base) + g.pad*sin(angle)
+		elif d < turn:
+			a.pos = edge + Vector3.UP * (g.top - (turn-d))
+		elif d < descent:
+			var angle := (d-turn)/g.radius
+			a.pos = edge + g.side*g.radius*(1-cos(angle)) + Vector3.UP*(g.top + g.radius*sin(angle))
+			forward = Vector3.UP*cos(angle) + g.side*sin(angle)
+		else:
+			a.pos = edge + Vector3.UP * (g.top - (d-descent))
+		a.smooth_up = normal
+		a.root.transform = Transform3D(Basis(normal.cross(forward),normal,forward).scaled(Vector3.ONE*a.scale_factor),a.pos)
+	if fish:
+		a.hover_y = 0.0
+		a.current_speed = speed if moving else 0.0
+		a.swim_phase += dt * (11.0 if moving else 1.6)
+	else:
+		a.speed = speed if moving else 0.0
+		a.tuck_amount = move_toward(a.tuck_amount,0.0,dt)
+	return true
+
+
+func _steer_snail(s: SnailAgent, dt: float, tidal: bool, mx: float, mz: float) -> void:
+	# Keep the preferred heading separate from the instantaneous avoidance
+	# force. Feeding the force back into the goal caused frame-rate-dependent spins.
+	var heading := Vector2(sin(s.target_yaw),cos(s.target_yaw))
+	var left := TIDAL_DROP_X + 0.14 if tidal and s.prefer_shallow else -mx
+	var right := TIDAL_DROP_X - 0.14 if tidal and not s.prefer_shallow else mx
+	var push := Vector2(
+		smoothstep(0.0,0.13,left+0.13-s.pos.x)-smoothstep(0.0,0.13,s.pos.x-right+0.13),
+		smoothstep(0.0,0.13,0.13-mz-s.pos.z)-smoothstep(0.0,0.13,s.pos.z-mz+0.13))
+	push += _compute_obstacle_repulsion(s.pos,0.105)
+	if push.length_squared() > 0.04 and heading.dot(push) < 0.0:
+		# Select the nearer tangent once, then crawl along the obstacle.
+		var normal := push.normalized()
+		var tangent := normal.orthogonal()
+		if tangent.dot(heading) < 0: tangent = -tangent
+		heading = (tangent + normal*0.35).normalized()
+		s.target_yaw = atan2(heading.x,heading.y)
+	var steer := heading + push*1.4
+	var error := angle_difference(s.yaw,atan2(steer.x,steer.y))
+	if absf(error)>2.7 and absf(s.turn_rate)>0.05: error = signf(s.turn_rate)*absf(error)
+	var desired := clampf(error*1.2,-0.48,0.48)
+	s.turn_rate = move_toward(s.turn_rate,desired,dt*0.75)
+	s.yaw = wrapf(s.yaw+s.turn_rate*dt,-PI,PI)
+
+
+func _retreat_snail(s: SnailAgent, dt: float, water: float) -> void:
+	var pace := s.base_speed*0.85
+	s.is_paused = false
+	s.turn_rate = 0.0
+	s.tuck_amount = move_toward(s.tuck_amount,0.38 if s.pos.y > water-0.015 else 0.0,dt*0.65)
+	if s.descent >= 0:
+		_descend_shelf(s,dt,pace)
+		return
+
+	s.retry -= dt
+	if s.route.is_empty() and s.retry <= 0:
+		s.route = TidalRoutes.escape_path(_world,s.pos,true)
+		s.retry = 3.0
+	var here := Vector2(s.pos.x,s.pos.z)
+	while s.route.size()>1 and here.distance_to(s.route[0]) < 0.047:
+		s.route.remove_at(0)
+	if s.route.is_empty():
+		s.speed = 0.0
+		_apply_surface_transform(s.root,s.pos,s.yaw,s.smooth_up,s.scale_factor)
+		return
+	var delta := s.route[0]-here
+	var at_rim := s.route.size()==1 and delta.length() < 0.0002
+	s.target_yaw = -PI/2 if at_rim else atan2(delta.x,delta.y)
+	s.yaw = rotate_toward(s.yaw,s.target_yaw,dt*0.44)
+	var alignment := maxf(0.0,cos(angle_difference(s.yaw,s.target_yaw)))
+	s.speed = move_toward(s.speed,pace*alignment,s.base_speed*dt*1.6)
+	var step := minf(delta.length(),s.speed*alignment*dt)
+	var offset := Vector3(delta.x,0,delta.y).normalized()*step if not at_rim else Vector3.ZERO
+	var next: Vector3 = _world.hardscape.slide(dt,s.pos,offset,0.05,true)
+	if step>0.0 and not at_rim and next.distance_to(s.pos)<step*0.1:
+		s.route.clear()
+		return
+	next.x = maxf(TIDAL_DROP_X,next.x)
+	next.y = _world.habitat.sand_y(next.x,next.z)
+	s.pos = next
+	var up: Vector3 = _world.habitat.sand_normal(next.x,next.z)
+	s.smooth_up = s.smooth_up.slerp(up,1.0-exp(-dt*6.0))
+	_apply_surface_transform(s.root,s.pos,s.yaw,s.smooth_up,s.scale_factor)
+	if at_rim and alignment > 0.99999:
+		s.descent = 0.0
+		s.pos.x = TIDAL_DROP_X
+		s.route.clear()
+
+
+func _descend_shelf(s: SnailAgent, dt: float, pace: float) -> void:
+	# Roll around the upper lip, crawl down the vertical pane, then round
+	# the inside corner and continue far enough to clear the floor guard.
+	var top: float = _world.habitat.sand_y(TIDAL_DROP_X,s.pos.z)
+	var radius := 0.055*s.scale_factor
+	var floor_y: float = _world.habitat.sand_y(TIDAL_DROP_X-radius,s.pos.z)
+	var bend := PI*0.5*radius
+	var foot := bend+top-floor_y-radius
+	var flat := foot+bend
+	s.speed = pace
+	s.descent += pace*dt
+	var d := s.descent
+	var angle := 0.0
+	if d < bend:
+		angle = d/radius
+		s.pos.x = TIDAL_DROP_X
+		s.pos.y = top
+	elif d < foot:
+		angle = PI/2
+		s.pos.y = top-(d-bend)
+	elif d < flat:
+		angle = (flat-d)/radius
+		s.pos.x = TIDAL_DROP_X-radius*(1.0-sin(angle))
+		s.pos.y = floor_y+radius*(1.0-cos(angle))
+	else:
+		s.pos.x = TIDAL_DROP_X-radius-(d-flat)
+		s.pos.y = _world.habitat.sand_y(s.pos.x,s.pos.z)
+	s.smooth_up = Vector3(-sin(angle),cos(angle),0)
+	if d < bend:
+		var up: Vector3 = _world.habitat.sand_normal(TIDAL_DROP_X,s.pos.z)
+		s.smooth_up = up.slerp(Vector3.LEFT,d/bend)
+	elif d >= flat:
+		var up: Vector3 = _world.habitat.sand_normal(s.pos.x,s.pos.z)
+		s.smooth_up = Vector3.UP.slerp(up,smoothstep(flat,flat+0.07,d))
+	var right := Vector3.BACK.slide(s.smooth_up).normalized()
+	var forward := right.cross(s.smooth_up)
+	s.root.transform = Transform3D(Basis(right,s.smooth_up,forward).scaled(Vector3.ONE*s.scale_factor),s.pos)
+	if s.pos.x <= TIDAL_DROP_X-0.16:
+		s.prefer_shallow = false
+		s.retreating = false
+		s.descent = -1.0
+		s.yaw = -PI/2
+		s.target_yaw = s.yaw
+		s.move_timer = 6.0
+		s.glass.wait = 18.0
+
+
+func _step_snail(s: SnailAgent, dt: float, is_tidal: bool, water_y: float, half_x: float, half_z: float) -> void:
+	s.anim_phase += dt * (2.6 if s.kind == "mystery_snail" else 2.2)
+
+	var sand_y: float = _world.habitat.sand_y(s.pos.x,s.pos.z)
+	var depth := water_y - sand_y
+	if s.in_tidal != is_tidal:
+		s.in_tidal = is_tidal
+		if is_tidal: s.prefer_shallow = s.pos.x >= TIDAL_DROP_X
+		s.pos.y = sand_y
+		s.retry = 0.0
+		s.retreating = false
+		s.descent = -1.0
+		s.route.clear()
+		s.directed_active = false
+		s.directed_route = {}
+		s.shelf_arc.active = false
+		s.smooth_up = _world.habitat.sand_normal(s.pos.x,s.pos.z)
+	if s.directed_active and _step_directed_snail(s, dt, water_y):
+		_animate_snail(s)
+		return
+	s.exposed = is_tidal and depth < (0.065 if s.exposed else 0.035)
+	if is_tidal and s.prefer_shallow and not s.glass.active:
+		var ebbing: bool = _world.habitat.ebbing
+		if s.exposed or ebbing: s.retreating = true
+		if s.retreating:
+			_retreat_snail(s,dt,water_y)
+			_animate_snail(s)
+			return
+	if (s.glass.active or not s.exposed) and s.kind != "assassin_snail" and _step_glass(s,dt,is_tidal,water_y,half_x,half_z):
+		_animate_snail(s)
+		return
 	var margin_x: float = half_x - 0.11
 	var margin_z: float = half_z - 0.11
-
-	var sand_y: float = _get_sand_height(_world, s.pos.x, s.pos.z)
-	var water_depth: float = water_y - sand_y
-	var exposed: bool = is_tidal and water_depth < 0.035
-
-	# If tidal ebb exposes a shallow snail, gently tuck antennae & retreat slightly downslope
-	var desired_tuck: float = 1.0 if exposed else 0.0
-	s.tuck_amount = lerpf(s.tuck_amount, desired_tuck, clampf(dt * 2.5, 0.0, 1.0))
-
-	if exposed:
-		# Slowly creep downslope toward water (-X on shallow shelf) or rest tucked in
-		s.target_yaw = -PI * 0.5
-		s.speed = s.base_speed * 0.35
+	s.tuck_amount = move_toward(s.tuck_amount,0.0,dt*0.85)
+	if s.is_paused:
+		s.pause_timer -= dt
+		s.speed = move_toward(s.speed,0.0,s.base_speed*dt*1.8)
+		s.turn_rate = move_toward(s.turn_rate,0.0,dt*0.9)
+		if s.pause_timer <= 0.0:
+			s.is_paused = false
+			s.move_timer = _rng.randf_range(5.0,12.0)
+			s.target_yaw = s.yaw + _rng.randf_range(-0.8,0.8)
 	else:
-		if s.is_paused:
-			s.pause_timer -= dt
-			s.speed = lerpf(s.speed, 0.0, clampf(dt * 3.0, 0.0, 1.0))
-			if s.pause_timer <= 0.0:
-				s.is_paused = false
-				s.move_timer = _rng.randf_range(5.0, 12.0)
-				s.target_yaw += _rng.randf_range(-1.1, 1.1)
-		else:
-			s.move_timer -= dt
-			s.speed = lerpf(s.speed, s.base_speed, clampf(dt * 2.0, 0.0, 1.0))
-			# Gentle organic meandering
-			s.target_yaw += sin(s.anim_phase * 0.19) * dt * 0.18
-			if s.move_timer <= 0.0:
-				s.is_paused = true
-				s.pause_timer = _rng.randf_range(2.0, 5.5)
-
-	# Boundary & obstacle steering
-	var steer := Vector2(sin(s.target_yaw), cos(s.target_yaw))
-	if s.pos.x > margin_x - 0.12:
-		steer.x -= 1.8
-	elif s.pos.x < -margin_x + 0.12:
-		steer.x += 1.8
-	if s.pos.z > margin_z - 0.12:
-		steer.y -= 1.8
-	elif s.pos.z < -margin_z + 0.12:
-		steer.y += 1.8
-
-	if is_tidal:
-		# Prevent walking off the vertical drop-off cliff at TIDAL_DROP_X
-		if s.pos.x < TIDAL_DROP_X and s.pos.x > TIDAL_DROP_X - 0.22:
-			steer.x -= 2.4
-		elif s.pos.x >= TIDAL_DROP_X and s.pos.x < TIDAL_DROP_X + 0.22:
-			steer.x += 2.4
-
-	steer += _compute_obstacle_repulsion(s.pos, 0.08) * 2.2
-	if steer.length_squared() > 0.0001:
-		s.target_yaw = atan2(steer.x, steer.y)
-
-	s.yaw = lerp_angle(s.yaw, s.target_yaw, clampf(dt * 1.4, 0.0, 1.0))
+		s.move_timer -= dt
+		s.speed = move_toward(s.speed,s.base_speed,s.base_speed*dt*1.2)
+		s.target_yaw += sin(s.anim_phase*0.19)*dt*0.10
+		if s.move_timer <= 0.0:
+			s.is_paused = true
+			s.pause_timer = _rng.randf_range(2.0,5.5)
+		_steer_snail(s,dt,is_tidal,margin_x,margin_z)
 
 	var fwd := Vector2(sin(s.yaw), cos(s.yaw))
-	s.pos.x += fwd.x * s.speed * dt
-	s.pos.z += fwd.y * s.speed * dt
+	s.pos = _world.hardscape.slide(dt,s.pos,Vector3(fwd.x,0,fwd.y)*s.speed*dt,0.055,true)
 	s.pos.x = clampf(s.pos.x, -margin_x, margin_x)
 	s.pos.z = clampf(s.pos.z, -margin_z, margin_z)
 
 	if is_tidal:
-		# Hard guard against stepping onto the cliff seam
 		if s.prefer_shallow and s.pos.x < TIDAL_DROP_X + 0.14:
 			s.pos.x = TIDAL_DROP_X + 0.14
 		elif not s.prefer_shallow and s.pos.x > TIDAL_DROP_X - 0.14:
 			s.pos.x = TIDAL_DROP_X - 0.14
 
-	var new_sand_y: float = _get_sand_height(_world, s.pos.x, s.pos.z)
+	var new_sand_y: float = _world.habitat.sand_y(s.pos.x, s.pos.z)
 	s.pos.y = lerpf(s.pos.y, new_sand_y, clampf(dt * 8.0, 0.0, 1.0))
-	var target_up: Vector3 = _get_sand_normal(_world, s.pos.x, s.pos.z)
+	var target_up: Vector3 = _world.habitat.sand_normal(s.pos.x, s.pos.z)
 	s.smooth_up = s.smooth_up.lerp(target_up, clampf(dt * 5.0, 0.0, 1.0)).normalized()
 
 	_apply_surface_transform(s.root, s.pos, s.yaw, s.smooth_up, s.scale_factor)
 
-	# Waving antennae & subtle shell gliding rock
+	_animate_snail(s)
+
+
+func _animate_snail(s: SnailAgent) -> void:
 	var ext: float = 1.0 - s.tuck_amount * 0.78
-	var wave_l: float = sin(s.anim_phase * 1.35) * 0.28 * ext
-	var wave_r: float = cos(s.anim_phase * 1.22 + 0.7) * 0.28 * ext
-	var nod: float = sin(s.anim_phase * 0.9) * 0.14 * ext
+	var activity := 1.0 - s.tuck_amount
+	var wave_l: float = sin(s.anim_phase * 1.35) * 0.28 * activity
+	var wave_r: float = cos(s.anim_phase * 1.22 + 0.7) * 0.28 * activity
+	var nod: float = sin(s.anim_phase * 0.9) * 0.14 * activity
 	s.antenna_l.scale = Vector3(ext, ext, ext)
 	s.antenna_r.scale = Vector3(ext, ext, ext)
 	s.antenna_l.rotation = Vector3(-0.18 + nod, 0.42 + wave_l, 0.18)
 	s.antenna_r.rotation = Vector3(-0.18 - nod, -0.42 + wave_r, -0.18)
 
-	var glide_rock: float = sin(s.anim_phase * 0.85) * 0.025 * (s.speed / maxf(s.base_speed, 0.001))
-	if s.kind == "nerite_snail":
-		s.shell_mi.rotation = Vector3(glide_rock, 0.0, glide_rock * 0.6)
-	else:
-		s.shell_mi.rotation = Vector3(glide_rock, 0.0, glide_rock * 0.6)
+	if s.siphon_mi != null:
+		s.siphon_mi.scale = Vector3(ext, ext, ext)
+		s.siphon_mi.rotation = Vector3(-0.22 + sin(s.anim_phase * 1.1) * 0.10 * activity, sin(s.anim_phase * 1.5) * 0.24 * activity, 0.0)
+
+	var glide_rock: float = sin(s.anim_phase * 0.85) * 0.008 * (s.speed / maxf(s.base_speed, 0.001))
+	s.shell_mi.rotation = Vector3(glide_rock, 0.0, glide_rock * 0.6)
 
 
 func _step_pleco(p: PlecoAgent, dt: float, is_tidal: bool, water_y: float, half_x: float, half_z: float) -> void:
 	p.flare_phase += dt * 0.9
+	if _step_glass(p,dt,is_tidal,water_y,half_x,half_z):
+		_animate_pleco(p,dt)
+		return
 	var margin_x: float = half_x - 0.18
 	var margin_z: float = half_z - 0.16
 
-	var sand_y: float = _get_sand_height(_world, p.pos.x, p.pos.z)
+	var sand_y: float = _world.habitat.sand_y(p.pos.x, p.pos.z)
 	var shallow_ebbing: bool = false
 	if is_tidal:
 		var depth_here: float = water_y - sand_y
 		if p.pos.x > TIDAL_DROP_X - 0.16 and depth_here < 0.24:
 			shallow_ebbing = true
 
-	# Force immediate retreat to deep left chamber when tidal tank ebbs!
 	if shallow_ebbing and p.state != "retreat":
 		p.state = "retreat"
 		p.target_pos = Vector3(
@@ -588,6 +1284,9 @@ func _step_pleco(p: PlecoAgent, dt: float, is_tidal: bool, water_y: float, half_
 		p.dart_speed = 0.34
 
 	if p.state == "rest":
+		p.pos = _world.hardscape.slide(dt,p.pos,Vector3.ZERO,0.085,true)
+		p.pos.x = clampf(p.pos.x,-margin_x,margin_x)
+		p.pos.z = clampf(p.pos.z,-margin_z,margin_z)
 		p.state_timer -= dt
 		p.current_speed = lerpf(p.current_speed, 0.0, clampf(dt * 5.0, 0.0, 1.0))
 		p.hover_y = lerpf(p.hover_y, 0.0, clampf(dt * 4.5, 0.0, 1.0))
@@ -599,7 +1298,6 @@ func _step_pleco(p: PlecoAgent, dt: float, is_tidal: bool, water_y: float, half_
 			p.state_timer = _rng.randf_range(0.75, 1.65)
 			p.target_pos = _pick_pleco_target(p.pos, is_tidal, water_y, margin_x, margin_z)
 	else:
-		# "dart" or "retreat"
 		var to_target := Vector2(p.target_pos.x - p.pos.x, p.target_pos.z - p.pos.z)
 		var dist: float = to_target.length()
 		var desired_speed: float = p.dart_speed if p.state == "retreat" else p.dart_speed * clampf(dist * 2.5, 0.35, 1.0)
@@ -613,12 +1311,10 @@ func _step_pleco(p: PlecoAgent, dt: float, is_tidal: bool, water_y: float, half_
 			p.yaw = lerp_angle(p.yaw, desired_yaw, clampf(dt * 6.5, 0.0, 1.0))
 
 		var fwd := Vector2(sin(p.yaw), cos(p.yaw))
-		p.pos.x += fwd.x * p.current_speed * dt
-		p.pos.z += fwd.y * p.current_speed * dt
+		p.pos = _world.hardscape.slide(dt,p.pos,Vector3(fwd.x,0,fwd.y)*p.current_speed*dt,0.085,true)
 		p.pos.x = clampf(p.pos.x, -margin_x, margin_x)
 		p.pos.z = clampf(p.pos.z, -margin_z, margin_z)
 
-		# Lift slightly off the sand during a dart (and lift over the tidal drop-off shelf if crossing)
 		var target_hover: float = 0.022 if p.state == "dart" else 0.055
 		p.hover_y = lerpf(p.hover_y, target_hover, clampf(dt * 5.0, 0.0, 1.0))
 
@@ -632,45 +1328,41 @@ func _step_pleco(p: PlecoAgent, dt: float, is_tidal: bool, water_y: float, half_
 				p.state = "rest"
 				p.state_timer = _rng.randf_range(4.5, 11.0)
 
-	# Ground height + smooth drop-off crossing in tidal mode
-	var ground_y: float = _get_sand_height(_world, p.pos.x, p.pos.z)
+	var ground_y: float = _world.habitat.sand_y(p.pos.x, p.pos.z)
 	var target_y: float = ground_y + p.hover_y
 	if is_tidal:
-		# Stay safely submerged beneath the water surface
 		target_y = minf(target_y, water_y - 0.06)
-		# Prevent clipping into the vertical cliff wall from the deep side
 		if p.pos.y < TIDAL_SHELF_Y + 0.04 and p.pos.x > TIDAL_DROP_X - 0.14:
-			if p.state == "retreat":
-				# Crossing from shallow to deep: glide down smoothly
-				pass
-			else:
+			if p.state != "retreat":
 				p.pos.x = minf(p.pos.x, TIDAL_DROP_X - 0.14)
-				ground_y = _get_sand_height(_world, p.pos.x, p.pos.z)
+				ground_y = _world.habitat.sand_y(p.pos.x, p.pos.z)
 				target_y = ground_y + p.hover_y
 
 	var y_lerp_rate: float = 4.2 if p.state == "retreat" else 7.5
 	p.pos.y = lerpf(p.pos.y, target_y, clampf(dt * y_lerp_rate, 0.0, 1.0))
 
-	var target_up: Vector3 = _get_sand_normal(_world, p.pos.x, p.pos.z)
+	var target_up: Vector3 = _world.habitat.sand_normal(p.pos.x, p.pos.z)
 	if p.state != "rest":
 		target_up = target_up.lerp(Vector3.UP, 0.45).normalized()
 	p.smooth_up = p.smooth_up.lerp(target_up, clampf(dt * 5.0, 0.0, 1.0)).normalized()
 
-	# Subtle breathing/rasping micro-bob during rest
 	var rest_bob: float = sin(p.flare_phase * 2.4) * 0.0014 if p.state == "rest" else 0.0
 	_apply_surface_transform(p.root, p.pos + Vector3(0.0, rest_bob, 0.0), p.yaw, p.smooth_up, p.scale_factor)
 
-	# Animate fins: brisk tail wag & pectoral rowing when darting, proud sail flare when resting
+	_animate_pleco(p,dt)
+
+
+func _animate_pleco(p: PlecoAgent, dt: float) -> void:
+	# Lift the lower lobe away from the glass as the belly settles.
+	p.caudal_fin.rotation.x = 0.28 * (1.0 - clampf(p.smooth_up.y,0,1)) if p.glass.active else 0.0
 	var dart_blend: float = clampf(p.current_speed / 0.24, 0.0, 1.0)
 	var tail_amp: float = lerpf(0.06, 0.44, dart_blend)
 	p.caudal_fin.rotation.y = sin(p.swim_phase) * tail_amp
 
-	# Sail-like dorsal fin: flares upright proudly at rest, sweeps sleekly back during fast darts
 	var sail_breathe: float = sin(p.flare_phase * 0.8) * 0.08
 	var target_dorsal_pitch: float = lerpf(-0.04 + sail_breathe, -0.36, dart_blend)
 	p.dorsal_fin.rotation.x = lerpf(p.dorsal_fin.rotation.x, target_dorsal_pitch, clampf(dt * 5.0, 0.0, 1.0))
 
-	# Broad pectoral fins: splayed flat on sand at rest, rowing during darts
 	var pec_row: float = sin(p.swim_phase * 0.85) * 0.24 * dart_blend
 	var pec_lift: float = lerpf(-0.04, 0.14, dart_blend)
 	p.pec_l.rotation = Vector3(0.0, -pec_row, pec_lift)
@@ -685,14 +1377,13 @@ func _pick_pleco_target(origin: Vector3, is_tidal: bool, water_y: float, margin_
 		var tz: float = clampf(origin.z + cos(angle) * dist, -margin_z + 0.08, margin_z - 0.08)
 
 		if is_tidal:
-			# In tidal tank, plecos strongly favor the deep left chamber; only venture onto shallow shelf at high tide
-			var shallow_depth: float = water_y - _get_sand_height(_world, maxf(tx, TIDAL_DROP_X + 0.20), tz)
+			var shallow_depth: float = water_y - _world.habitat.sand_y(maxf(tx, TIDAL_DROP_X + 0.20), tz)
 			if shallow_depth < 0.30 or _rng.randf() < 0.78:
 				tx = clampf(tx, -margin_x + 0.10, TIDAL_DROP_X - 0.24)
 			elif tx > TIDAL_DROP_X - 0.22 and tx < TIDAL_DROP_X + 0.22:
 				tx = TIDAL_DROP_X - 0.26
 
-		var cand := Vector3(tx, _get_sand_height(_world, tx, tz), tz)
+		var cand: Vector3 = Vector3(tx, _world.habitat.sand_y(tx, tz), tz)
 		if _compute_obstacle_repulsion(cand, 0.12).length_squared() < 0.04:
 			return cand
 
@@ -713,523 +1404,565 @@ func _apply_surface_transform(node: Node3D, pos: Vector3, yaw: float, up: Vector
 
 
 # =============================================================================
-# Procedural Mesh Builders: Snails (Logarithmic Spiral Shell + Foot + Antennae)
+# 全新重构：真实 3D 腹足纲螺壳与纤细贴底螺体（斑马螺 / 黄金苹果螺 / 杀手螺）
 # =============================================================================
 
-func _build_snail_shell_mesh(is_nerite: bool, det: bool) -> ArrayMesh:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-
-	# 沿 YZ 平面自然卷曲：末端落在 ~285° (sin ≈ -0.96)，使壳口朝下紧扣腹足、顶部为圆润饱满穹顶
-	var turns: float = 2.78 if is_nerite else 2.82
-	var b_growth: float = 0.215 if is_nerite else 0.210
-	var a_rad: float = 0.00038 if is_nerite else 0.00034
-	var c_tube: float = 0.00066 if is_nerite else 0.00060
-	var d_spire: float = 0.00028 if is_nerite else 0.00060
-
-	var steps_t: int = (44 if is_nerite else 56) if det else 20
-	var steps_p: int = 16 if det else 8
-	var t_max: float = turns * TAU
-	var spire_max: float = d_spire * exp(b_growth * t_max)
-	# 微倾 14° 让螺壳自然贴合背部曲线
-	var tilt_basis := Basis.from_euler(Vector3(-0.18, 0.16, 0.20) if is_nerite else Vector3(-0.22, 0.20, 0.28))
-
-	var grid_v: Array[Vector3] = []
-	var grid_c: Array[Color] = []
-	grid_v.resize((steps_t + 1) * (steps_p + 1))
-	grid_c.resize((steps_t + 1) * (steps_p + 1))
-
-	var min_y: float = INF
-	var sum_x: float = 0.0
-	var sum_z: float = 0.0
-
-	for i: int in range(steps_t + 1):
-		var u: float = float(i) / float(steps_t)
-		var theta: float = u * t_max
-		var eb: float = exp(b_growth * theta)
-		var r_s: float = a_rad * eb
-		var r_t: float = c_tube * eb
-		# 螺尖在侧后方(-X)，越接近壳口越居中
-		var x_s: float = -(spire_max - d_spire * eb)
-
-		var cos_t: float = cos(theta)
-		var sin_t: float = sin(theta)
-		# 在 YZ 平面盘旋：sin_t = +1 为顶部圆弧，末端落在底前侧紧贴腹足
-		var center := Vector3(x_s, r_s * sin_t, r_s * cos_t)
-		var radial := Vector3(0.0, sin_t, cos_t)
-		var side_axis := Vector3.RIGHT
-
-		for j: int in range(steps_p + 1):
-			var v: float = float(j) / float(steps_p)
-			var phi: float = v * TAU
-			var cp: float = cos(phi)
-			var sp: float = sin(phi)
-
-			var rx: float = r_t * (1.05 if is_nerite else 0.98)
-			var ry: float = r_t * (0.94 if is_nerite else 1.04)
-			var pt: Vector3 = tilt_basis * (center + radial * (rx * cp) + side_axis * (ry * sp))
-
-			min_y = minf(min_y, pt.y)
-			sum_x += pt.x
-			sum_z += pt.z
-
-			var col: Color
-			if is_nerite:
-				# 斑马螺: bold striped black-gold zebra bands across the spiral
-				var stripe_wave: float = sin(theta * 5.2 + sin(phi) * 1.15)
-				var band: float = smoothstep(-0.18, 0.22, stripe_wave)
-				var dark_stripe := Color(0.10, 0.075, 0.055)
-				var gold_stripe := Color(0.86, 0.64, 0.20)
-				col = dark_stripe.lerp(gold_stripe, band)
-				var suture_ao: float = lerpf(0.76, 1.06, 0.5 + 0.5 * sp)
-				col = Color(col.r * suture_ao, col.g * suture_ao, col.b * suture_ao)
+# Shell profiles are authored in millimetres. The axial coordinate advances
+# from the aperture side to the spire. One continuous skin carries the suture.
+func _build_snail_shell_mesh(kind: String, det: bool) -> ArrayMesh:
+	var buf := _SurfBuf.new()
+	var cone := kind == "assassin_snail"
+	var zebra := kind == "nerite_snail"
+	var rows := (64 if det else 24) if cone else (52 if det else 22)
+	var sides := 64 if det else 32
+	var axis := Vector3(0.95, 0.29, -0.31).normalized()
+	if cone: axis = Vector3(0.10, 0.55, -0.83).normalized()
+	var across := axis.cross(Vector3.UP).normalized()
+	var down := axis.cross(across)
+	var grid: Array[PackedInt32Array] = []
+	var lowest := 0
+	for i in range(rows + 1):
+		var t := float(i) / rows
+		var row := PackedInt32Array()
+		for j in (1 if i == 0 or i == rows else sides):
+			var a := TAU * j / sides
+			if zebra:
+				# Let the meridians follow the stripes, including at low resolution.
+				a -= 0.30 * sin(t * 8.0)
+			var radial := down * sin(a) + across * cos(a)
+			var p: Vector3
+			var color: Color
+			if cone:
+				var step_phase := 4.8 * TAU * t + a
+				var groove := pow(0.5 + 0.5 * cos(step_phase), 4.0)
+				var radius := 16.5 * pow(1.0 - t, 0.86) * sqrt(1.0 - pow(1.0 - t, 13.0))
+				radius *= 1.0 - 0.15 * groove + 0.019 * cos(16.0 * a + 5.0 * t)
+				p = axis * (46.0 * t - 10.0) + radial * radius
+				var band := smoothstep(-0.20, 0.20, sin(step_phase + 0.78))
+				color = Color("311b26").lerp(Color("ffae24"), band)
+				color = color.lerp(Color("ffdf74"), 0.48 * band * (1.0 - groove))
+				color = color.darkened(0.42 * groove)
 			else:
-				# 黄金苹果螺: luminous warm-amber / golden-honey gradient with subtle growth rings
-				var apex_col := Color(0.66, 0.36, 0.08)
-				var body_col := Color(0.96, 0.75, 0.22)
-				col = apex_col.lerp(body_col, pow(u, 0.65))
-				var growth_ring: float = 0.94 + 0.06 * sin(theta * 14.0)
-				var suture_ao: float = lerpf(0.78, 1.05, 0.5 + 0.5 * cp)
-				col = Color(col.r * growth_ring * suture_ao, col.g * growth_ring * suture_ao, col.b * growth_ring * suture_ao)
-
-			var idx: int = i * (steps_p + 1) + j
-			grid_v[idx] = pt
-			grid_c[idx] = col
-
-	# 将壳底精确对齐到 y=0、XZ 对齐中心，稳稳扣在腹足背上
-	var count_f: float = float(grid_v.size())
-	var offset := Vector3(sum_x / count_f, min_y, sum_z / count_f)
-	for k: int in range(grid_v.size()):
-		grid_v[k] -= offset
-
-	for i: int in range(steps_t):
-		for j: int in range(steps_p):
-			var i00: int = i * (steps_p + 1) + j
-			var i10: int = (i + 1) * (steps_p + 1) + j
-			var i11: int = (i + 1) * (steps_p + 1) + (j + 1)
-			var i01: int = i * (steps_p + 1) + (j + 1)
-			_st_quad(st, grid_v[i00], grid_v[i10], grid_v[i11], grid_v[i01], grid_c[i00], grid_c[i10], grid_c[i11], grid_c[i01])
-
-	# 封闭壳口厣片（防止从任何角度看到空心管壁）
-	var cap_center := Vector3.ZERO
-	var last_row: int = steps_t * (steps_p + 1)
-	for j: int in range(steps_p):
-		cap_center += grid_v[last_row + j]
-	cap_center /= float(steps_p)
-	var cap_col := Color(0.32, 0.24, 0.14) if is_nerite else Color(0.62, 0.44, 0.18)
-	for j: int in range(steps_p):
-		var a: Vector3 = grid_v[last_row + j]
-		var b: Vector3 = grid_v[last_row + j + 1]
-		st.set_color(cap_col); st.add_vertex(cap_center)
-		st.set_color(cap_col); st.add_vertex(a)
-		st.set_color(cap_col); st.add_vertex(b)
-
-	st.generate_normals()
-	return st.commit()
+				var phi := (t - 0.5) * PI
+				var r := cos(phi)
+				var spiral := (1.0 - t) * TAU * (4.6 if zebra else 5.0) + a
+				var strength := smoothstep(0.42, 0.68, t) * smoothstep(0.0, 0.08, r)
+				var seam := pow(0.5 + 0.5 * cos(spiral), 3.0) * strength
+				var axial := sin(phi) * (15.4 if zebra else 16.0)
+				axial += (2.5 if zebra else 6.0) * smoothstep(0.55, 1.0, t)
+				p = axis * axial + radial * r * (17.8 if zebra else 19.0)
+				p *= 1.0 - (0.055 if zebra else 0.10) * seam
+				if zebra:
+					p.y *= 0.80
+					var stripe := 8.0 * (a + 0.30 * sin(t * 8.0))
+					var ink := smoothstep(-0.22, 0.14, cos(stripe) + 0.06)
+					color = Color("ffa929").lerp(Color("090e1d"), ink)
+					color = color.lerp(Color("17101f"), smoothstep(0.57, 0.85, absf(2*t - 1)))
+				else:
+					var amber := 0.5 + 0.5 * cos(spiral + 1.6)
+					color = Color("e36b09").lerp(Color("ffdc4b"), 0.54 + 0.45 * amber)
+					color = color.lerp(Color("fff2a3"), 0.38 * smoothstep(0.76, 1.0, amber))
+				color = color.lerp(Color("732710") if not zebra else Color("e89a29"), seam * 0.88)
+			color = color.darkened(0.27 * smoothstep(4.0, 15.0, -p.y))
+			var index := buf.add_vert(p * 0.001, color)
+			if buf.verts[index].y < buf.verts[lowest].y: lowest = index
+			row.append(index)
+		grid.append(row)
+	CritterSurface.close_latitudes(buf, grid)
+	# Centre the shell laterally, keeping a real contact vertex at the pivot.
+	var contact := buf.verts[lowest]
+	for i in buf.verts.size():
+		buf.verts[i] -= contact
+	var am := ArrayMesh.new()
+	am.set_meta("contact_xz", Vector3(contact.x, 0, contact.z))
+	buf.commit_to_mesh(am)
+	return am
 
 
-func _build_snail_body_mesh(is_nerite: bool, det: bool) -> ArrayMesh:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-
-	var length: float = 0.056 if is_nerite else 0.068
-	var width: float = 0.020 if is_nerite else 0.024
-	var height: float = 0.011 if is_nerite else 0.014
-
-	var base_col := Color(0.46, 0.42, 0.34) if is_nerite else Color(0.92, 0.82, 0.54)
-	var foot_col := Color(0.64, 0.59, 0.48) if is_nerite else Color(0.97, 0.90, 0.68)
-
-	var segs_u: int = 12 if det else 6
-	var segs_v: int = 14 if det else 7
-
-	# Soft muscular gliding foot + rounded head lobe
-	for i: int in range(segs_u):
-		var u0: float = float(i) / float(segs_u)
-		var u1: float = float(i + 1) / float(segs_u)
-		var z0: float = lerpf(-length * 0.52, length * 0.54, u0)
-		var z1: float = lerpf(-length * 0.52, length * 0.54, u1)
-		var w0: float = width * sin(clampf(u0, 0.0, 1.0) * PI) * (1.12 if u0 > 0.55 else 0.94)
-		var w1: float = width * sin(clampf(u1, 0.0, 1.0) * PI) * (1.12 if u1 > 0.55 else 0.94)
-		var h0: float = height * sin(clampf(u0, 0.0, 1.0) * PI)
-		var h1: float = height * sin(clampf(u1, 0.0, 1.0) * PI)
-
-		for j: int in range(segs_v):
-			var a0: float = float(j) / float(segs_v) * TAU
-			var a1: float = float(j + 1) / float(segs_v) * TAU
-
-			var p00 := Vector3(cos(a0) * w0, maxf(0.0005, (0.5 + 0.5 * sin(a0)) * h0), z0)
-			var p10 := Vector3(cos(a0) * w1, maxf(0.0005, (0.5 + 0.5 * sin(a0)) * h1), z1)
-			var p11 := Vector3(cos(a1) * w1, maxf(0.0005, (0.5 + 0.5 * sin(a1)) * h1), z1)
-			var p01 := Vector3(cos(a1) * w0, maxf(0.0005, (0.5 + 0.5 * sin(a1)) * h0), z0)
-
-			var c0: Color = foot_col.lerp(base_col, clampf(0.5 + 0.5 * sin(a0), 0.0, 1.0))
-			var c1: Color = foot_col.lerp(base_col, clampf(0.5 + 0.5 * sin(a1), 0.0, 1.0))
-			_st_quad(st, p00, p10, p11, p01, c0, c0, c1, c1)
-
-	st.generate_normals()
-	return st.commit()
+func _snail_skin(kind: String) -> Color:
+	if kind == "nerite_snail": return Color("36717a")
+	if kind == "assassin_snail": return Color("92634c")
+	return Color("ffb06c")
 
 
-func _build_snail_antenna_mesh(det: bool) -> ArrayMesh:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+func _build_snail_body_mesh(kind: String, det: bool) -> ArrayMesh:
+	var buf := _SurfBuf.new()
+	var skin := _snail_skin(kind)
+	var cream := Color("ffe1a1") if kind != "nerite_snail" else Color("9ddcbd")
+	var sides := 32 if det else 12
+	var rows := 30 if det else 14
+	var grid: Array[PackedInt32Array] = []
+	# A broad trailing sole with a rolled, contrasting edge.
+	for i in range(rows + 1):
+		var u := float(i) / rows
+		var row := PackedInt32Array()
+		var width := pow(maxf(0, sin(PI * u)), 0.60) * (9.0 + 5.5 * u)
+		var z := lerpf(-27, 29, u)
+		for j in (1 if i == 0 or i == rows else sides):
+			var a := TAU * j / sides
+			var y := sin(a)
+			var frill := (1.0 + 0.035 * cos(u * 39.0)) * (1.0 - 0.21 * y)
+			var p := Vector3(width * cos(a) * frill, 0.3 + width * pow(0.5 + 0.5 * y, 1.4) * 0.88, z)
+			var color := cream.lerp(skin, smoothstep(-0.26, 0.35, y))
+			row.append(buf.add_vert(p * 0.001, color))
+		grid.append(row)
+	CritterSurface.close_latitudes(buf, grid)
+	# Loft the mantle, neck and rounded face as a single surface.
+	grid.clear()
+	var sections := 44 if det else 20
+	for i in range(sections + 1):
+		var t := float(i) / sections
+		var z := 6.0 - 23.0 * cos(PI * t)
+		var head := exp(-pow((z - 20.0) / 7.6, 2.0))
+		var mantle := exp(-pow((z + 1.0) / 12.0, 2.0))
+		var taper := sqrt(clampf(minf((z+17.0)/11.0, (29.0-z)/8.0), 0, 1))
+		var rx := (7.6 + 2.6 * head + 4.0 * mantle) * taper
+		var ry := (5.0 + 3.0 * head + 2.5 * mantle) * taper
+		var center_y := 7.1 + 2.4 * head + 1.0 * mantle
+		var row := PackedInt32Array()
+		for j in (1 if i == 0 or i == sections else sides):
+			var a := TAU * j / sides
+			var y := sin(a)
+			var p := Vector3(rx*cos(a), center_y + ry*y, z)
+			var color := skin.lerp(cream, 0.68 * (1.0 - smoothstep(-0.72, 0.15, y)))
+			color = color.darkened(0.30 * mantle * smoothstep(0.0, 0.85, y))
+			row.append(buf.add_vert(p * 0.001, color))
+		grid.append(row)
+	# This loft runs along +Z, so longitude starts on +X towards +Y.
+	CritterSurface.close_latitudes(buf, grid)
+	for side in [-1.0, 1.0]:
+		var spot := Color("ffc38a") if kind != "mystery_snail" else Color("ff7754")
+		_append_ellipsoid_buf(buf, Vector3(side * 6.5, 8.6, 24.9)*0.001,
+			Vector3(1.55, 0.74, 1.05)*0.001, spot, spot, 5, 8)
+	var mouth := Color("412127")
+	_append_chain_tube_buf(buf, [Vector3(-1.45,8.7,28.60)*0.001,Vector3(0,8.1,28.92)*0.001,
+		Vector3(1.45,8.7,28.60)*0.001], [0.00019,0.00026,0.00019],
+		[mouth,mouth,mouth], 6, true, true)
+	var am := ArrayMesh.new()
+	buf.commit_to_mesh(am)
+	return am
 
-	var segs_l: int = 5 if det else 2
-	var segs_r: int = 6 if det else 4
-	var length: float = 0.017
-	var base_r: float = 0.0016
-	var tip_r: float = 0.00035
-	var col_base := Color(0.84, 0.72, 0.46)
-	var col_tip := Color(0.42, 0.34, 0.22)
 
-	for i: int in range(segs_l):
-		var u0: float = float(i) / float(segs_l)
-		var u1: float = float(i + 1) / float(segs_l)
-		var r0: float = lerpf(base_r, tip_r, u0)
-		var r1: float = lerpf(base_r, tip_r, u1)
-		var z0: float = u0 * length
-		var z1: float = u1 * length
-		var y0: float = sin(u0 * PI * 0.7) * 0.0025
-		var y1: float = sin(u1 * PI * 0.7) * 0.0025
-		var c0: Color = col_base.lerp(col_tip, u0)
-		var c1: Color = col_base.lerp(col_tip, u1)
+func _build_snail_eyes_mesh(_kind: String, det: bool) -> ArrayMesh:
+	var buf := _SurfBuf.new()
+	for side in [-1.0, 1.0]:
+		var center := Vector3(side * 5.10, 11.4, 25.55) * 0.001
+		var look := Vector3(side * 0.45, 0.20, 0.9).normalized()
+		_append_glossy_eye_buf(buf, center, 0.00215, Color("25172a"), Color("090817"),
+			10 if det else 6, 16 if det else 10, look)
+	var am := ArrayMesh.new()
+	buf.commit_to_mesh(am)
+	return am
 
-		for j: int in range(segs_r):
-			var a0: float = float(j) / float(segs_r) * TAU
-			var a1: float = float(j + 1) / float(segs_r) * TAU
-			var p00 := Vector3(cos(a0) * r0, y0 + sin(a0) * r0, z0)
-			var p10 := Vector3(cos(a0) * r1, y1 + sin(a0) * r1, z1)
-			var p11 := Vector3(cos(a1) * r1, y1 + sin(a1) * r1, z1)
-			var p01 := Vector3(cos(a1) * r0, y0 + sin(a1) * r0, z0)
-			_st_quad(st, p00, p10, p11, p01, c0, c1, c1, c0)
 
-	st.generate_normals()
-	return st.commit()
+func _build_snail_antenna_mesh(kind: String, det: bool) -> ArrayMesh:
+	var buf := _SurfBuf.new()
+	var skin := _snail_skin(kind)
+	var tip := Color("ffce64") if kind != "mystery_snail" else Color("fff2ae")
+	var length := 17.0 if kind == "mystery_snail" else 12.0
+	var pts: Array[Vector3] = []
+	var radii: Array[float] = []
+	var cols: Array[Color] = []
+	var steps := 10 if det else 5
+	for i in range(steps + 1):
+		var t := float(i) / steps
+		pts.append(Vector3(0, 9.0 * sin(t * 1.85), length * pow(t, 1.38)) * 0.001)
+		radii.append(lerpf(0.00165, 0.00062, t))
+		cols.append(skin.lerp(tip, t*t))
+	_append_chain_tube_buf(buf, pts, radii, cols, 9 if det else 5, true, true)
+	_append_ellipsoid_buf(buf, pts.back(), Vector3.ONE * 0.00128, tip, tip.lightened(0.3), 6 if det else 4, 10 if det else 6)
+	var am := ArrayMesh.new()
+	buf.commit_to_mesh(am)
+	return am
+
+
+func _build_assassin_siphon_mesh(det: bool) -> ArrayMesh:
+	var buf := _SurfBuf.new()
+	var skin := _snail_skin("assassin_snail")
+	_append_chain_tube_buf(buf, [Vector3.ZERO, Vector3(-0.003,0.003,0.004), Vector3(-0.004,0.005,0.010),
+		Vector3(-0.004,0.005,0.012), Vector3(-0.004,0.005,0.0125)],
+		[0.0021,0.0018,0.00125,0.0015,0.0011],
+		[skin,skin,Color("633624"),Color("f4ba56"),Color("321f21")], 10 if det else 6,true,true)
+	var am := ArrayMesh.new()
+	buf.commit_to_mesh(am)
+	return am
 
 
 # =============================================================================
-# Procedural Mesh Builders: Bristlenose Pleco (胡子异形 / 清道夫 ~0.18m)
+# 高精度三材质胡子异形构造器 (Bristlenose Pleco)
 # =============================================================================
-
-func _pleco_spot_color(pt: Vector3, is_belly: bool) -> Color:
-	if is_belly:
-		return Color(0.42, 0.37, 0.27)
-	var base_dark := Color(0.15, 0.13, 0.10)
-	var olive_plate := Color(0.26, 0.24, 0.16)
-	var warm_spot := Color(0.62, 0.50, 0.28)
-
-	# Armored plate bands along Z + spotted dorsal pattern
-	var band: float = 0.5 + 0.5 * sin(pt.z * 95.0)
-	var col: Color = base_dark.lerp(olive_plate, band * 0.65)
-
-	var s1: float = sin(pt.x * 165.0 + sin(pt.z * 78.0) * 1.4)
-	var s2: float = cos(pt.z * 145.0 - pt.y * 110.0 + cos(pt.x * 92.0))
-	var spot_mask: float = smoothstep(0.46, 0.78, s1 * s2)
-	return col.lerp(warm_spot, spot_mask * 0.85)
-
 
 func _build_pleco_body_mesh(det: bool) -> ArrayMesh:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var am := ArrayMesh.new()
+	var buf := _SurfBuf.new()
 
-	# Local +Z forward toward snout (+0.084), -Z toward caudal peduncle (-0.072) -> body ~0.156m (+0.044 tail = ~0.18m+)
-	var segs_z: int = 24 if det else 10
-	var segs_a: int = 18 if det else 8
+	var segs_z: int = 34 if det else 12
+	var segs_a: int = 24 if det else 10
+	var half_len: float = 0.090
+
+	var dark_armor := Color(0.14, 0.11, 0.085)
+	var warm_olive := Color(0.32, 0.25, 0.16)
+	var gold_spot := Color(0.84, 0.68, 0.34)
+	var belly_col := Color(0.54, 0.48, 0.38)
+
+	var grid: Array[PackedInt32Array] = []
+	for i: int in range(segs_z + 1):
+		var u: float = float(i) / float(segs_z) # 0=尾柄(-Z), 1=吻端(+Z)
+		var z: float = lerpf(-half_len * 0.84, half_len * 0.94, u)
+		# 甲鲶流线扁阔轮廓：宽扁圆盾头部 -> 饱满躯干 -> 修长扁平尾柄
+		var width: float = 0.035 * pow(sin(clampf(u, 0.0, 1.0) * PI), 0.58) * lerpf(0.34, 1.24, smoothstep(0.05, 0.72, u))
+		var height: float = 0.029 * pow(sin(clampf(u, 0.0, 1.0) * PI), 0.65) * lerpf(0.42, 1.14, smoothstep(0.15, 0.66, u))
+		if u > 0.82:
+			var t_snout: float = (u - 0.82) / 0.18
+			width *= cos(t_snout * PI * 0.48)
+			height *= lerpf(1.0, 0.32, t_snout)
+		width = maxf(width, 0.0018)
+		height = maxf(height, 0.0018)
+
+		var row := PackedInt32Array()
+		row.resize(segs_a)
+		for j: int in range(segs_a):
+			var a: float = float(j) / float(segs_a) * TAU
+			var ca: float = cos(a)
+			var sa: float = sin(a)
+
+			# 平贴底砂的腹部 + 轻微骨板背脊与侧棱
+			var scute_ridge: float = 1.0 + (0.045 if det else 0.015) * (cos(a * 4.0) * 0.5 + 0.5) * smoothstep(0.0, 0.4, sa) * smoothstep(0.15, 0.65, u)
+			var x: float = ca * width * scute_ridge
+			var y: float
+			if sa >= 0.0:
+				y = 0.004 + pow(sa, 0.82) * height * scute_ridge
+			else:
+				y = maxf(0.0006, 0.004 + sa * 0.0032)
+
+			var col: Color
+			if sa < -0.15:
+				col = belly_col
+			else:
+				var mix_v: float = clampf(sa, 0.0, 1.0)
+				col = warm_olive.lerp(dark_armor, mix_v * 0.78)
+				# 精细豹纹/珍珠斑点（胡子异形标志性暖金圆斑）
+				var spot_a: float = sin(u * 42.0 + ca * 5.2) * cos(a * 8.0 + u * 18.0)
+				var spot_b: float = sin(u * 26.0 - a * 5.0)
+				if spot_a > 0.56 or (spot_b > 0.76 and u > 0.55):
+					col = col.lerp(gold_spot, 0.72)
+
+			row[j] = buf.add_vert(Vector3(x, y, z), col)
+		grid.append(row)
 
 	for i: int in range(segs_z):
-		var u0: float = float(i) / float(segs_z)
-		var u1: float = float(i + 1) / float(segs_z)
+		var r0: PackedInt32Array = grid[i]
+		var r1: PackedInt32Array = grid[i + 1]
 		for j: int in range(segs_a):
-			var v0: float = float(j) / float(segs_a)
-			var v1: float = float(j + 1) / float(segs_a)
+			var jn: int = (j + 1) % segs_a
+			buf.add_quad(r0[j], r1[j], r1[jn], r0[jn])
 
-			var p00: Vector3 = _pleco_body_point(u0, v0)
-			var p10: Vector3 = _pleco_body_point(u1, v0)
-			var p11: Vector3 = _pleco_body_point(u1, v1)
-			var p01: Vector3 = _pleco_body_point(u0, v1)
+	# 封闭前后两端
+	var tail_c: int = buf.add_vert(Vector3(0.0, 0.008, -half_len * 0.85), dark_armor)
+	var snout_c: int = buf.add_vert(Vector3(0.0, 0.005, half_len * 0.95), dark_armor)
+	for j: int in range(segs_a):
+		var jn: int = (j + 1) % segs_a
+		buf.add_tri(tail_c, grid[0][j], grid[0][jn])
+		buf.add_tri(snout_c, grid[segs_z][jn], grid[segs_z][j])
 
-			var c00: Color = _pleco_spot_color(p00, sin(v0 * TAU) < -0.35)
-			var c10: Color = _pleco_spot_color(p10, sin(v0 * TAU) < -0.35)
-			var c11: Color = _pleco_spot_color(p11, sin(v1 * TAU) < -0.35)
-			var c01: Color = _pleco_spot_color(p01, sin(v1 * TAU) < -0.35)
-			_st_quad(st, p00, p10, p11, p01, c00, c10, c11, c01)
+	# 1. 腹面圆润吸盘唇口 (Ventral sucker disc)
+	_append_ellipsoid_buf(
+		buf,
+		Vector3(0.0, 0.0022, 0.056),
+		Vector3(0.013, 0.0024, 0.011),
+		Color(0.68, 0.60, 0.48),
+		Color(0.54, 0.46, 0.36),
+		5 if det else 3,
+		12 if det else 6
+	)
 
-	# Ventral sucker mouth disc under the snout (z ≈ +0.060, y ≈ 0.002)
-	var mouth_segs: int = 12 if det else 6
-	var mouth_center := Vector3(0.0, 0.0018, 0.058)
-	var lip_col := Color(0.56, 0.48, 0.36)
-	var oral_col := Color(0.24, 0.18, 0.14)
-	for j: int in range(mouth_segs):
-		var a0: float = float(j) / float(mouth_segs) * TAU
-		var a1: float = float(j + 1) / float(mouth_segs) * TAU
-		var o0 := mouth_center + Vector3(cos(a0) * 0.014, 0.0, sin(a0) * 0.011)
-		var o1 := mouth_center + Vector3(cos(a1) * 0.014, 0.0, sin(a1) * 0.011)
-		var in0 := mouth_center + Vector3(cos(a0) * 0.005, 0.0012, sin(a0) * 0.004)
-		var in1 := mouth_center + Vector3(cos(a1) * 0.005, 0.0012, sin(a1) * 0.004)
-		_st_quad(st, o0, o1, in1, in0, lip_col, lip_col, oral_col, oral_col)
+	# 2. 招牌分叉肉质吻须群 (Bristlenose snout tentacles — 柔性弯曲圆柱，非四面体刺)
+	var bristle_count: int = 9 if det else 5
+	for bi: int in range(bristle_count):
+		var t: float = float(bi) / float(bristle_count - 1) - 0.5
+		var ang: float = t * 1.65
+		var bx: float = sin(ang) * 0.023
+		var bz: float = 0.068 + cos(ang) * 0.016
+		var b_len: float = (0.013 - absf(t) * 0.006)
+		var p0 := Vector3(bx, 0.0075, bz)
+		var p1 := Vector3(bx + sin(ang) * b_len * 0.62, 0.011 + (0.003 if bi % 2 == 0 else 0.001), bz + cos(ang) * b_len * 0.62)
+		var p2 := Vector3(bx + sin(ang) * b_len, 0.0145, bz + cos(ang) * b_len)
+		_append_chain_tube_buf(
+			buf,
+			[p0, p1, p2],
+			[0.0016, 0.0011, 0.00045],
+			[warm_olive, gold_spot.lerp(warm_olive, 0.45), gold_spot],
+			6 if det else 4,
+			true,
+			true
+		)
+		# 精细档在中央触须上增加 Y 形小分叉！
+		if det and absf(t) < 0.30:
+			var p_fork := p1 + Vector3(sin(ang + 0.35) * 0.0055, 0.0045, cos(ang + 0.35) * 0.0045)
+			_append_chain_tube_buf(buf, [p1, p_fork], [0.0009, 0.00035], [warm_olive.lightened(0.15), gold_spot], 5, false, true)
 
-	# Signature Bristlenose whiskers / snout bristles ("胡子")
-	var bristle_count: int = 7 if det else 4
-	var bristle_col := Color(0.32, 0.27, 0.19)
-	for b: int in range(bristle_count):
-		var t: float = lerpf(-0.92, 0.92, float(b) / float(maxf(bristle_count - 1, 1)))
-		var ang: float = t * 0.82
-		var base := Vector3(sin(ang) * 0.019, 0.007 + (1.0 - absf(t)) * 0.003, 0.068 + cos(ang) * 0.015)
-		var tip := base + Vector3(sin(ang) * 0.009, 0.0055, cos(ang) * 0.009)
-		_st_spike(st, base, tip, 0.0016, bristle_col)
+	# 3. 背部后方小脂鳍 (Adipose fin)
+	_append_ellipsoid_buf(
+		buf,
+		Vector3(0.0, 0.0165, -0.044),
+		Vector3(0.0022, 0.0065, 0.0095),
+		dark_armor,
+		warm_olive,
+		5 if det else 3,
+		8 if det else 5
+	)
 
-	# Dorsal-lateral golden-rimmed dark eyes
-	for sx: float in [-1.0, 1.0]:
-		var eye_pos := Vector3(sx * 0.017, 0.022, 0.048)
-		_st_octa_sphere(st, eye_pos, Vector3(0.0042, 0.0036, 0.0044), Color(0.76, 0.58, 0.20))
-		_st_octa_sphere(st, eye_pos + Vector3(sx * 0.0014, 0.0010, 0.0014), Vector3(0.0024, 0.0022, 0.0024), Color(0.05, 0.05, 0.05))
-
-	# Small horizontal pelvic/ventral stabilizer fins
-	for sx: float in [-1.0, 1.0]:
-		var root_f := Vector3(sx * 0.015, 0.006, -0.012)
-		var lead_f := Vector3(sx * 0.036, 0.005, -0.018)
-		var trail_f := Vector3(sx * 0.028, 0.005, -0.036)
-		var back_f := Vector3(sx * 0.011, 0.006, -0.030)
-		var fc := Color(0.24, 0.21, 0.14)
-		var ft := Color(0.48, 0.39, 0.24)
-		_st_quad(st, root_f, lead_f, trail_f, back_f, fc, ft, ft, fc)
-
-	st.generate_normals()
-	return st.commit()
+	buf.commit_to_mesh(am)
+	return am
 
 
-func _pleco_body_point(u: float, v: float) -> Vector3:
-	# u = 0 at caudal peduncle (-0.072), u = 1 at snout tip (+0.084)
-	var z: float = lerpf(-0.072, 0.084, u)
-	var phi: float = v * TAU
-	var cp: float = cos(phi)
-	var sp: float = sin(phi)
-
-	# Broad spade-shaped armored head tapering smoothly to muscular peduncle
-	var w: float
-	if u < 0.65:
-		var t: float = u / 0.65
-		w = lerpf(0.0065, 0.032, pow(t, 0.72))
-	else:
-		var t: float = (u - 0.65) / 0.35
-		w = 0.032 * sqrt(maxf(0.002, 1.0 - t * t * 0.96))
-
-	var h_top: float
-	if u < 0.58:
-		var t: float = u / 0.58
-		h_top = lerpf(0.0095, 0.030, pow(t, 0.68))
-	else:
-		var t: float = (u - 0.58) / 0.42
-		h_top = 0.030 * cos(t * PI * 0.47)
-
-	# Subtle armored scute ridge along dorsolateral flank
-	var armor_ridge: float = 1.0 + 0.055 * cos(phi * 4.0) * (1.0 - absf(u - 0.5) * 1.4)
-	var x: float = cp * w * armor_ridge
-
-	# Flat benthic belly (y >= 0.002) and arched dorsal armor
-	var y: float
-	if sp >= 0.0:
-		y = 0.007 + sp * h_top * armor_ridge
-	else:
-		y = 0.007 + sp * 0.0052
-	return Vector3(x, maxf(0.0018, y), z)
+func _build_pleco_eyes_mesh(det: bool) -> ArrayMesh:
+	# 3D 立体高光琥珀金环 Ω 瞳孔眼（告别 8 面体菱形假眼）
+	var am := ArrayMesh.new()
+	var buf := _SurfBuf.new()
+	var rings: int = 10 if det else 5
+	var segs: int = 14 if det else 8
+	for side_x: float in [-1.0, 1.0]:
+		var center := Vector3(side_x * 0.0195, 0.0205, 0.047)
+		_append_glossy_eye_buf(
+			buf,
+			center,
+			0.0052,
+			Color(0.95, 0.76, 0.24),
+			Color(0.03, 0.02, 0.02),
+			rings,
+			segs,
+			Vector3(side_x * 0.75, 0.42, 0.50).normalized()
+		)
+	buf.commit_to_mesh(am)
+	return am
 
 
 func _build_pleco_dorsal_fin_mesh(det: bool) -> ArrayMesh:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var am := ArrayMesh.new()
+	var buf := _SurfBuf.new()
+	var segs_u: int = 14 if det else 6
+	var segs_v: int = 7 if det else 3
+	var dark_c := Color(0.16, 0.12, 0.09, 0.90)
+	var spot_c := Color(0.86, 0.68, 0.34, 0.84)
+	var edge_c := Color(0.68, 0.54, 0.30, 0.68)
 
-	# Tall sweeping sail-like dorsal fin pivoted at leading base (0, 0, 0)
+	var grid: Array[PackedInt32Array] = []
+	for i: int in range(segs_u + 1):
+		var u: float = float(i) / float(segs_u)
+		var z_base: float = lerpf(0.022, -0.036, u)
+		var sail_h: float = lerpf(0.048, 0.020, pow(u, 0.80)) * (0.94 + 0.06 * sin(u * PI))
+		var row := PackedInt32Array()
+		row.resize(segs_v + 1)
+		for j: int in range(segs_v + 1):
+			var v: float = float(j) / float(segs_v)
+			var z: float = z_base - v * (0.014 + 0.012 * u)
+			var y: float = v * sail_h
+			var wave_x: float = sin(u * 20.0) * 0.0009 * v
+			var ray_band: float = 0.5 + 0.5 * sin(u * 30.0) * cos(v * 14.0)
+			var col: Color = dark_c.lerp(spot_c, smoothstep(0.55, 0.85, ray_band) * 0.75).lerp(edge_c, smoothstep(0.72, 1.0, v) * 0.55)
+			row[j] = buf.add_vert(Vector3(wave_x, y, z), col)
+		grid.append(row)
+
+	for i: int in range(segs_u):
+		for j: int in range(segs_v):
+			buf.add_quad(grid[i][j], grid[i + 1][j], grid[i + 1][j + 1], grid[i][j + 1])
+
+	buf.commit_to_mesh(am)
+	return am
+
+
+func _build_pleco_pectoral_fin_mesh(side: float, det: bool) -> ArrayMesh:
+	var am := ArrayMesh.new()
+	var buf := _SurfBuf.new()
 	var segs_u: int = 10 if det else 5
-	var segs_v: int = 5 if det else 2
-	var base_len: float = 0.062
+	var segs_v: int = 6 if det else 3
+	var dark_c := Color(0.18, 0.14, 0.10, 0.90)
+	var spot_c := Color(0.84, 0.66, 0.32, 0.80)
+
+	var grid: Array[PackedInt32Array] = []
+	for i: int in range(segs_u + 1):
+		var u: float = float(i) / float(segs_u)
+		var row := PackedInt32Array()
+		row.resize(segs_v + 1)
+		for j: int in range(segs_v + 1):
+			var v: float = float(j) / float(segs_v)
+			var span: float = 0.044 * (0.72 + 0.28 * sin(u * PI))
+			var x: float = side * v * span
+			var z: float = lerpf(0.014, -0.028, u) - v * 0.022
+			var y: float = -v * 0.0045 + sin(u * PI) * 0.002 * v
+			var ray: float = smoothstep(0.45, 0.80, 0.5 + 0.5 * sin(u * 24.0) * cos(v * 12.0))
+			var col: Color = dark_c.lerp(spot_c, ray * 0.65)
+			col.a = lerpf(0.92, 0.62, v)
+			row[j] = buf.add_vert(Vector3(x, y, z), col)
+		grid.append(row)
 
 	for i: int in range(segs_u):
-		var u0: float = float(i) / float(segs_u)
-		var u1: float = float(i + 1) / float(segs_u)
 		for j: int in range(segs_v):
-			var v0: float = float(j) / float(segs_v)
-			var v1: float = float(j + 1) / float(segs_v)
+			buf.add_quad(grid[i][j], grid[i + 1][j], grid[i + 1][j + 1], grid[i][j + 1])
 
-			var p00: Vector3 = _dorsal_point(u0, v0, base_len)
-			var p10: Vector3 = _dorsal_point(u1, v0, base_len)
-			var p11: Vector3 = _dorsal_point(u1, v1, base_len)
-			var p01: Vector3 = _dorsal_point(u0, v1, base_len)
-
-			var c00: Color = _pleco_fin_color(u0, v0)
-			var c10: Color = _pleco_fin_color(u1, v0)
-			var c11: Color = _pleco_fin_color(u1, v1)
-			var c01: Color = _pleco_fin_color(u0, v1)
-			_st_quad(st, p00, p10, p11, p01, c00, c10, c11, c01)
-
-	st.generate_normals()
-	return st.commit()
-
-
-func _dorsal_point(u: float, v: float, base_len: float) -> Vector3:
-	# u = 0 leading spine, u = 1 trailing edge; v = 0 base, v = 1 sail crest
-	var z_base: float = -u * base_len
-	var sweep: float = -0.028 * v * (0.45 + 0.55 * u)
-	var crest_h: float = (0.050 * sin(u * PI * 0.78 + 0.35) + 0.012 * (1.0 - u))
-	# Slight scalloped ray undulation along crest
-	var ray_wave: float = 1.0 + 0.04 * sin(u * 26.0) * v
-	var y: float = v * crest_h * ray_wave
-	var x: float = sin(u * PI) * v * 0.0022
-	return Vector3(x, y, z_base + sweep)
-
-
-func _build_pleco_pectoral_fin_mesh(side_x: float, det: bool) -> ArrayMesh:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-
-	# Broad horizontal paddle/wing pectoral fin
-	var segs_u: int = 8 if det else 4
-	var segs_v: int = 4 if det else 2
-
-	for i: int in range(segs_u):
-		var u0: float = float(i) / float(segs_u)
-		var u1: float = float(i + 1) / float(segs_u)
-		for j: int in range(segs_v):
-			var v0: float = float(j) / float(segs_v)
-			var v1: float = float(j + 1) / float(segs_v)
-
-			var p00: Vector3 = _pectoral_point(u0, v0, side_x)
-			var p10: Vector3 = _pectoral_point(u1, v0, side_x)
-			var p11: Vector3 = _pectoral_point(u1, v1, side_x)
-			var p01: Vector3 = _pectoral_point(u0, v1, side_x)
-
-			var c00: Color = _pleco_fin_color(u0, v0)
-			var c10: Color = _pleco_fin_color(u1, v0)
-			var c11: Color = _pleco_fin_color(u1, v1)
-			var c01: Color = _pleco_fin_color(u0, v1)
-			_st_quad(st, p00, p10, p11, p01, c00, c10, c11, c01)
-
-	st.generate_normals()
-	return st.commit()
-
-
-func _pectoral_point(u: float, v: float, side_x: float) -> Vector3:
-	# u = 0 leading strong spine, u = 1 trailing edge; v = 0 root, v = 1 outer tip
-	var span: float = 0.044 * (1.0 - 0.36 * u * u)
-	var x: float = side_x * v * span
-	var z: float = -u * 0.026 - v * (0.012 + 0.022 * u)
-	var y: float = -0.002 * v + 0.0025 * sin(u * PI) * (1.0 - v)
-	return Vector3(x, y, z)
+	buf.commit_to_mesh(am)
+	return am
 
 
 func _build_pleco_caudal_fin_mesh(det: bool) -> ArrayMesh:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var am := ArrayMesh.new()
+	var buf := _SurfBuf.new()
+	var segs_u: int = 10 if det else 5
+	var segs_v: int = 10 if det else 5
+	var dark_c := Color(0.16, 0.12, 0.09, 0.92)
+	var spot_c := Color(0.88, 0.70, 0.36, 0.80)
 
-	# Broad slightly lunate / forked caudal tail fin extending along -Z
-	var segs_u: int = 8 if det else 4
-	var segs_v: int = 5 if det else 2
+	var grid: Array[PackedInt32Array] = []
+	for i: int in range(segs_u + 1):
+		var u: float = float(i) / float(segs_u) # 0=尾柄根部, 1=新月尾尖
+		var row := PackedInt32Array()
+		row.resize(segs_v + 1)
+		for j: int in range(segs_v + 1):
+			var v: float = float(j) / float(segs_v) * 2.0 - 1.0 # -1下叶, +1上叶
+			var lunate_cut: float = 0.010 * (1.0 - v * v) * u
+			var z: float = -u * 0.044 + lunate_cut
+			var y: float = v * lerpf(0.006, 0.025, pow(u, 0.75)) + 0.003 * u
+			var x: float = sin(v * 6.0) * 0.0008 * u
+			var bar: float = smoothstep(0.45, 0.85, 0.5 + 0.5 * sin(u * 22.0) * cos(v * 10.0))
+			var col: Color = dark_c.lerp(spot_c, bar * 0.70)
+			col.a = lerpf(0.92, 0.62, u)
+			row[j] = buf.add_vert(Vector3(x, y, z), col)
+		grid.append(row)
 
 	for i: int in range(segs_u):
-		var u0: float = float(i) / float(segs_u)
-		var u1: float = float(i + 1) / float(segs_u)
 		for j: int in range(segs_v):
-			var v0: float = float(j) / float(segs_v)
-			var v1: float = float(j + 1) / float(segs_v)
+			buf.add_quad(grid[i][j], grid[i + 1][j], grid[i + 1][j + 1], grid[i][j + 1])
 
-			var p00: Vector3 = _caudal_point(u0, v0)
-			var p10: Vector3 = _caudal_point(u1, v0)
-			var p11: Vector3 = _caudal_point(u1, v1)
-			var p01: Vector3 = _caudal_point(u0, v1)
-
-			var c00: Color = _pleco_fin_color(u0, v0)
-			var c10: Color = _pleco_fin_color(u1, v0)
-			var c11: Color = _pleco_fin_color(u1, v1)
-			var c01: Color = _pleco_fin_color(u0, v1)
-			_st_quad(st, p00, p10, p11, p01, c00, c10, c11, c01)
-
-	st.generate_normals()
-	return st.commit()
-
-
-func _caudal_point(u: float, v: float) -> Vector3:
-	# u = 0 bottom lobe, u = 1 top lobe; v = 0 peduncle root, v = 1 trailing tip
-	var s: float = (u - 0.5) * 2.0 # -1..+1
-	var fork_notch: float = 1.0 - 0.22 * (1.0 - s * s)
-	var len_z: float = 0.044 * fork_notch * (1.06 if s > 0.0 else 0.96)
-	var spread_y: float = lerpf(0.008, 0.028, v)
-	var y: float = s * spread_y + 0.004 * v
-	var z: float = -v * len_z
-	return Vector3(0.0, y, z)
-
-
-func _pleco_fin_color(u: float, v: float) -> Color:
-	var dark := Color(0.14, 0.12, 0.09)
-	var olive := Color(0.28, 0.24, 0.16)
-	var amber_spot := Color(0.68, 0.54, 0.28)
-	var rays: float = 0.5 + 0.5 * sin(u * 28.0)
-	var dots: float = smoothstep(0.35, 0.78, sin(u * 22.0) * cos(v * 18.0))
-	var col: Color = dark.lerp(olive, rays * 0.55)
-	col = col.lerp(amber_spot, dots * 0.72)
-	# Subtle warm gold-rimmed fin tip
-	if v > 0.82:
-		col = col.lerp(amber_spot, (v - 0.82) * 2.6)
-	return col
+	buf.commit_to_mesh(am)
+	return am
 
 
 # =============================================================================
-# Geometry Helpers
+# 通用索引几何辅助
 # =============================================================================
 
-func _st_quad(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3, ca: Color, cb: Color, cc: Color, cd: Color) -> void:
-	st.set_color(ca)
-	st.add_vertex(a)
-	st.set_color(cb)
-	st.add_vertex(b)
-	st.set_color(cc)
-	st.add_vertex(c)
-	st.set_color(ca)
-	st.add_vertex(a)
-	st.set_color(cc)
-	st.add_vertex(c)
-	st.set_color(cd)
-	st.add_vertex(d)
+func _append_chain_tube_buf(
+	buf: _SurfBuf,
+	pts: Array[Vector3],
+	rads: Array[float],
+	cols: Array[Color],
+	sides: int,
+	cap_start: bool,
+	cap_end: bool
+) -> void:
+	var n_pts: int = pts.size()
+	if n_pts < 2:
+		return
+	var rings: Array[PackedInt32Array] = []
+	var prev_u := Vector3.ZERO
+	for pi: int in range(n_pts):
+		var tangent: Vector3
+		if pi == 0:
+			tangent = pts[1] - pts[0]
+		elif pi == n_pts - 1:
+			tangent = pts[n_pts - 1] - pts[n_pts - 2]
+		else:
+			tangent = pts[pi + 1] - pts[pi - 1]
+		tangent = tangent.normalized() if tangent.length_squared() > 1e-10 else Vector3.FORWARD
+
+		var u: Vector3
+		if prev_u.length_squared() < 0.5:
+			var ref := Vector3.UP if absf(tangent.dot(Vector3.UP)) < 0.9 else Vector3.RIGHT
+			u = tangent.cross(ref).normalized()
+		else:
+			u = prev_u - tangent * prev_u.dot(tangent)
+			if u.length_squared() < 1e-6:
+				var ref2 := Vector3.UP if absf(tangent.dot(Vector3.UP)) < 0.9 else Vector3.RIGHT
+				u = tangent.cross(ref2).normalized()
+			else:
+				u = u.normalized()
+		var v: Vector3 = tangent.cross(u).normalized()
+		prev_u = u
+
+		var row := PackedInt32Array()
+		row.resize(sides)
+		for si: int in range(sides):
+			var ang: float = TAU * float(si) / float(sides)
+			row[si] = buf.add_vert(pts[pi] + (u * cos(ang) + v * sin(ang)) * rads[pi], cols[pi])
+		rings.append(row)
+
+	for pi: int in range(n_pts - 1):
+		var r0: PackedInt32Array = rings[pi]
+		var r1: PackedInt32Array = rings[pi + 1]
+		for si: int in range(sides):
+			var sn: int = (si + 1) % sides
+			buf.add_quad(r0[si], r1[si], r1[sn], r0[sn])
+
+	if cap_start:
+		var c0: int = buf.add_vert(pts[0], cols[0])
+		for si: int in range(sides):
+			buf.add_tri(c0, rings[0][si], rings[0][(si + 1) % sides])
+	if cap_end:
+		var cn: int = buf.add_vert(pts[n_pts - 1], cols[n_pts - 1])
+		for si: int in range(sides):
+			buf.add_tri(cn, rings[n_pts - 1][(si + 1) % sides], rings[n_pts - 1][si])
 
 
-func _st_spike(st: SurfaceTool, base: Vector3, tip: Vector3, rad: float, col: Color) -> void:
-	var axis: Vector3 = (tip - base).normalized()
-	var up_ref: Vector3 = Vector3.UP if absf(axis.y) < 0.9 else Vector3.RIGHT
-	var r1: Vector3 = axis.cross(up_ref).normalized() * rad
-	var r2: Vector3 = axis.cross(r1).normalized() * rad
-	var tip_col: Color = col.lightened(0.25)
-	var ring: Array[Vector3] = [base + r1, base + r2, base - r1, base - r2]
-	for i: int in range(4):
-		var p0: Vector3 = ring[i]
-		var p1: Vector3 = ring[(i + 1) % 4]
-		st.set_color(col)
-		st.add_vertex(p0)
-		st.set_color(col)
-		st.add_vertex(p1)
-		st.set_color(tip_col)
-		st.add_vertex(tip)
+func _append_ellipsoid_buf(
+	buf: _SurfBuf,
+	center: Vector3,
+	radii: Vector3,
+	bot_col: Color,
+	top_col: Color,
+	rings: int,
+	segs: int
+) -> void:
+	var grid: Array[PackedInt32Array] = []
+	for ri: int in range(rings + 1):
+		var v: float = float(ri) / float(rings)
+		var phi: float = PI * (v - 0.5)
+		var c: Color = bot_col.lerp(top_col, v)
+		var row := PackedInt32Array()
+		row.resize(segs)
+		for si: int in range(segs):
+			if si > 0 and (ri == 0 or ri == rings):
+				break
+			var th: float = TAU * float(si) / float(segs)
+			var p: Vector3 = center + radii * Vector3(cos(phi) * sin(th), sin(phi), cos(phi) * cos(th))
+			row[si] = buf.add_vert(p, c)
+		grid.append(row)
+
+	CritterSurface.close_latitudes(buf, grid)
 
 
-func _st_octa_sphere(st: SurfaceTool, center: Vector3, radii: Vector3, col: Color) -> void:
-	var top := center + Vector3(0.0, radii.y, 0.0)
-	var bot := center - Vector3(0.0, radii.y, 0.0)
-	var ring: Array[Vector3] = [
-		center + Vector3(radii.x, 0.0, 0.0),
-		center + Vector3(0.0, 0.0, radii.z),
-		center + Vector3(-radii.x, 0.0, 0.0),
-		center + Vector3(0.0, 0.0, -radii.z),
-	]
-	for i: int in range(4):
-		var a: Vector3 = ring[i]
-		var b: Vector3 = ring[(i + 1) % 4]
-		st.set_color(col)
-		st.add_vertex(top)
-		st.set_color(col)
-		st.add_vertex(a)
-		st.set_color(col)
-		st.add_vertex(b)
-		st.set_color(col)
-		st.add_vertex(bot)
-		st.set_color(col)
-		st.add_vertex(b)
-		st.set_color(col)
-		st.add_vertex(a)
+func _append_glossy_eye_buf(
+	buf: _SurfBuf,
+	center: Vector3,
+	r: float,
+	iris_col: Color,
+	pupil_col: Color,
+	rings: int,
+	segs: int,
+	look_dir: Vector3 = Vector3(0.0, 0.25, 0.97)
+) -> void:
+	var look_n: Vector3 = look_dir.normalized()
+	var spec_n: Vector3 = (look_n + Vector3(0.28, 0.58, 0.20)).normalized()
+	var grid: Array[PackedInt32Array] = []
+	for ri: int in range(rings + 1):
+		var v: float = float(ri) / float(rings)
+		var phi: float = PI * (v - 0.5)
+		var row := PackedInt32Array()
+		row.resize(segs)
+		for si: int in range(segs):
+			if si > 0 and (ri == 0 or ri == rings):
+				break
+			var th: float = TAU * float(si) / float(segs)
+			var d := Vector3(cos(phi) * sin(th), sin(phi), cos(phi) * cos(th))
+			var p: Vector3 = center + d * r
+			var ld: float = d.dot(look_n)
+			var sd: float = d.dot(spec_n)
+			var c: Color = iris_col.darkened(clampf((0.45 - ld) * 0.40, 0.0, 0.35))
+			if ld > 0.76:
+				c = c.lerp(pupil_col, smoothstep(0.76, 0.88, ld))
+			if sd > 0.92:
+				c = c.lerp(Color(0.98, 1.0, 1.0), smoothstep(0.92, 0.97, sd))
+			row[si] = buf.add_vert(p, c)
+		grid.append(row)
+
+	CritterSurface.close_latitudes(buf, grid)

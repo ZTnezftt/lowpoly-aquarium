@@ -2,6 +2,10 @@
 
 更新于 2026-12-19。给下一位接手开发的 agent。本文区分用户明确表达的方向、当前实现和后续建议。先在本机看一遍鱼缸和生成器，再决定改动范围。
 
+生物 AI 的现状、已拆出的模块和后续顺序见[架构审计与迁移设计](AI_ARCHITECTURE.md)。
+
+下一步待实现的[浅滩自主觅食设计与验收场景](TIDAL_FORAGING.md)覆盖虾蟹双向通行、食物选择与退潮撤离。
+
 ## 1. 项目要给玩家什么体验
 
 这是一个使用 Godot 4.8、GDScript、Blender 和自定义着色器制作的 3D 水族箱。玩家既可以在日光照进来的房间里观察桌上的鱼缸，也可以亲手塑造底砂、摆石、种草、设计莫斯沉木，保存喜欢的单件造景，回到水中看鱼和环境产生互动。项目保留了 low-poly 的名字，视觉目标已发展为两档有共同造型语言的风格化模型。
@@ -20,7 +24,7 @@
 
 ## 3. 如何启动和快速体验
 
-项目根目录为 `C:\Users\tao\Desktop\lowpoly-aquarium`。Godot 工程位于 `godot_project/`，主场景为 `res://scenes/main.tscn`，使用 Forward Plus。根目录批处理内写有本机 Godot 路径，换机器先检查路径。
+项目根目录为 `C:\Users\tao\Desktop\lowpoly-aquarium`。Godot 工程位于 `godot_project/`，主场景为 `res://scenes/main.tscn`，使用 Forward Plus。macOS 使用根目录的 `.command` 启动器，Windows 使用同名 `.bat`。两套启动器会查找 Godot 4.8，也可通过环境变量 `GODOT_BIN` 指定可执行文件的完整路径。
 
 | 入口 | 用途 |
 | --- | --- |
@@ -30,6 +34,7 @@
 | `launch_fish_gallery.bat` | 鱼类展示 |
 | `open_in_godot_editor.bat` | 进入 Godot 编辑器 |
 
+- Mac 触控板在 3D 画面上双指滑动旋转，双指张开放大、捏合缩小，按住 Shift 双指滑动平移。水族箱按 R 复位，生成器点「重置视角」，鱼类展示按空格回到全览。
 - 主场景按 Tab 进入或退出造景，G 打开生成器，V 切换低模与精细，B 控制卧沙。观赏时还可用 1/2/3 切换氛围、空格投喂、F 切换过滤水流。
 - 进入造景默认选择「选择 / 移动」。左键点选并拖动，右键转动视角。重叠或被遮挡时从物件列表选择。编辑选中物件时留意「修改原件」和「放置副本」的区别。
 - 生成器里中键或 Shift + 左键平移、滚轮缩放、右键旋转。顶部有「保存资产」「我的资产」。预设石头的「岩面变化」设为 0 可保留原石轮廓，同时保持原来的大小、高度、厚度参数即可还原原比例。
@@ -66,7 +71,7 @@
 在根目录用 PowerShell 执行。以下示例用本机与启动器同目录的控制台版本。渲染截图测试使用有图形设备的 Godot，避免对截图测试使用 headless 模式。
 
 ```powershell
-$godot = ((Get-Content .\launch_aquarium.bat)[1].Split('"')[3]).Replace('.exe','_console.exe')
+$godot = $env:GODOT_BIN # 设置为 Godot 控制台可执行文件的完整路径
 & $godot --path godot_project --headless --script res://tests/preset_test.gd --quit-after 32
 & $godot --path godot_project --resolution 960x600 --fixed-fps 30 --disable-vsync --script res://tests/stone_style_test.gd --quit-after 32
 ```

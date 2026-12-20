@@ -16,7 +16,7 @@ uniform vec2 flow_dir = vec2(0.984, 0.178);
 uniform float flow_strength = 1.0;
 
 // Dynamic live surface ripples triggered by fish swimming near surface & food pellets!
-uniform vec4 fish_ripples[8];
+uniform vec4 fish_ripples[8]; // xz, radius, decayed amplitude
 
 varying vec3 v_local_pos;
 varying vec3 v_world_pos;
@@ -55,10 +55,10 @@ float fluid_height(vec2 xz, float t) {
 	// Live expanding concentric capillary rings from near-surface fish & food pellets
 	for (int i = 0; i < 8; i++) {
 		vec4 r = fish_ripples[i];
-		if (r.w > 0.001) {
+		if (r.w > 0.0) {
 			float d = length(xz - r.xy);
-			float wave_front = r.z * 0.78;
-			float env = exp(-pow((d - wave_front) * 6.5, 2.0)) * exp(-r.z * 1.35) * r.w;
+			float wave_front = r.z;
+			float env = exp(-pow((d - wave_front) * 6.5, 2.0)) * r.w;
 			h += sin((d - wave_front) * 28.0) * env;
 		}
 	}

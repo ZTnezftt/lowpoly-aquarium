@@ -4,6 +4,7 @@ func _initialize() -> void:
 	run.call_deferred()
 
 func shot(label: String) -> void:
+	if DisplayServer.get_name() == "headless": return
 	for i in range(6):
 		await RenderingServer.frame_post_draw
 	root.get_texture().get_image().save_png(
@@ -15,13 +16,15 @@ func run() -> void:
 	root.add_child(w)
 	await process_frame
 
-	# 1. 验证全部 19 物种 56 尾鱼正确挂载通用内核与特化 traits
-	assert(w.fishes.size() == 56)
+	# 1. 验证全部 21 物种 62 尾鱼正确挂载通用内核与特化 traits
+	assert(w.fishes.size() == 62)
 	var species_seen := {}
 	for f in w.fishes:
 		assert(f.has("profile") and f.has("traits") and f.has("ai_state"))
 		species_seen[f["species"]] = true
-	assert(species_seen.size() == 19)
+		if f.species in ["german_ram","threadfin_rainbow"]:
+			assert(f.traits == w.FreshwaterPack.get_entry(f.species).traits)
+	assert(species_seen.size() == 21)
 	assert(w.shrimp_colony != null and w.crab_colony != null and w.bottom_critters != null)
 
 	# 2. 验证投喂触发通用 FORAGE 状态
@@ -31,7 +34,7 @@ func run() -> void:
 	for f in w.fishes:
 		if int(f["ai_state"]) == w.FishAI.State.FORAGE:
 			foraging += 1
-	assert(foraging > 0)
+	assert(foraging > 0 and foraging < w.fishes.size())
 
 	# 3. 验证造景列表可放置新的程序化奶嘴海葵
 	assert(w.designer.PLANT_ASSETS.size() == 12)

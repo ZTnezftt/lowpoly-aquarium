@@ -39,6 +39,7 @@ var upper_fog: FogVolume
 var lower_fog: FogVolume
 var deep_sand_mat: ShaderMaterial
 var shallow_sand_mat: ShaderMaterial
+var rock_nodes: Array[MeshInstance3D] = []
 var rock_mats: Array[ShaderMaterial] = []
 var rng := RandomNumberGenerator.new()
 
@@ -414,6 +415,7 @@ func _build_sand_and_rocks(shader_caustics: Shader) -> void:
 		mat.set_shader_parameter("water_level", water_y)
 		mi.material_override = mat
 		rock_mats.append(mat)
+		rock_nodes.append(mi)
 		add_child(mi)
 
 	# 沿跌落礁石与浅滩点缀精致奶嘴海葵、火炬珊瑚与菇珊瑚群

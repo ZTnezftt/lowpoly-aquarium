@@ -1,152 +1,22 @@
 extends RefCounted
 
-# =============================================================================
-# 通用鱼类 AI 内核 + 物种特化行为挂载系统 · Modular Fish AI
-#
-# 第一层（通用内核）：
-#   - 统一环境感知：实时水位、深浅底砂高程（兼容方形缸 & 7字潮汐缸）、障碍物、水流、饲料
-#   - 四态基础状态机：CRUISE（巡游） / FORAGE（抢食） / REST（悬停） / EVADE（避险撤离）
-#   - 通用运动学：分离力、避障、边界柔顺约束、惯性转向、侧倾角与姿态更新
-#
-# 第二层（物种特化挂载 traits）：
-#   - schooling      : Boids 紧凑/松散群游（灯鱼、孔雀鱼、邦盖天竺鲷）
-#   - tidal_explorer : 涨潮主动探索浅滩、退潮感知水深变浅提前撤回深水区
-#   - reef_tether    : 领地护巢与贴礁律动（小丑鱼、皇家草莓）
-#   - hover_inspect  : 周期性优雅刹停悬停与水平姿态（神仙、七彩、斗鱼、娃娃鱼、马夫鱼）
-#   - bottom_forage  : 贴底砂滑行与间歇俯身啄食（青蛙鱼）
-#   - current_surf   : 过滤出水口逆流冲浪（灯鱼、蓝吊、黄吊）
-#   - surface_cruise : 上层巡航与高积极度抢食（锦鲤、金鱼、孔雀鱼）
-# =============================================================================
+const Habitat = preload("res://scripts/ai/habitat.gd")
+const TidalRoutes = preload("res://scripts/ai/tidal_routes.gd")
+const FishMotion = preload("res://scripts/ai/fish_motion.gd")
+const Species = preload("res://scripts/ai/species.gd")
 
-enum State { CRUISE, FORAGE, REST, EVADE }
-
-const DEFAULT_PROFILE := {
-	"max_bank": 0.22,
-	"turn_resp": 3.0,
-	"sep_radius": 0.26,
-	"sep_weight": 3.0,
-	"forage_radius": 1.45,
-	"forage_boost": 1.38,
-	"rest_chance": 0.0,
-	"level_poise": false,
-	"traits": [],
-}
-
-const SPECIES_PROFILES := {
-	"tetra": {
-		"max_bank": 0.34, "turn_resp": 4.2, "sep_radius": 0.155, "sep_weight": 6.5,
-		"forage_radius": 1.35, "forage_boost": 1.42, "rest_chance": 0.0, "level_poise": false,
-		"school_radius": 0.62, "coh_w": 2.2, "ali_w": 1.9, "anchor_key": "school", "anchor_w": 1.55,
-		"traits": ["schooling", "current_surf", "tidal_explorer"],
-	},
-	"guppy": {
-		"max_bank": 0.26, "turn_resp": 3.6, "sep_radius": 0.21, "sep_weight": 4.5,
-		"forage_radius": 1.65, "forage_boost": 1.45, "rest_chance": 0.0, "level_poise": false,
-		"school_radius": 0.72, "coh_w": 0.95, "ali_w": 0.85, "anchor_key": "guppy", "anchor_w": 0.68,
-		"traits": ["schooling", "surface_cruise", "tidal_explorer"],
-	},
-	"clownfish": {
-		"max_bank": 0.22, "turn_resp": 4.6, "sep_radius": 0.20, "sep_weight": 3.8,
-		"forage_radius": 1.25, "forage_boost": 1.35, "rest_chance": 0.0, "level_poise": false,
-		"tether_radius": 0.42,
-		"traits": ["reef_tether", "tidal_explorer"],
-	},
-	"angelfish": {
-		"max_bank": 0.10, "turn_resp": 2.0, "sep_radius": 0.34, "sep_weight": 2.8,
-		"forage_radius": 1.30, "forage_boost": 1.25, "rest_chance": 0.55, "level_poise": true,
-		"traits": ["hover_inspect"],
-	},
-	"discus": {
-		"max_bank": 0.10, "turn_resp": 1.9, "sep_radius": 0.34, "sep_weight": 2.8,
-		"forage_radius": 1.25, "forage_boost": 1.22, "rest_chance": 0.55, "level_poise": true,
-		"traits": ["hover_inspect"],
-	},
-	"betta": {
-		"max_bank": 0.14, "turn_resp": 2.1, "sep_radius": 0.32, "sep_weight": 3.2,
-		"forage_radius": 1.40, "forage_boost": 1.30, "rest_chance": 0.45, "level_poise": true,
-		"traits": ["hover_inspect"],
-	},
-	"goldfish": {
-		"max_bank": 0.18, "turn_resp": 2.6, "sep_radius": 0.30, "sep_weight": 2.8,
-		"forage_radius": 1.85, "forage_boost": 1.50, "rest_chance": 0.0, "level_poise": false,
-		"traits": ["surface_cruise", "tidal_explorer"],
-	},
-	"koicarp": {
-		"max_bank": 0.18, "turn_resp": 2.5, "sep_radius": 0.32, "sep_weight": 2.8,
-		"forage_radius": 1.95, "forage_boost": 1.52, "rest_chance": 0.0, "level_poise": false,
-		"traits": ["surface_cruise", "tidal_explorer"],
-	},
-	"bluetang": {
-		"max_bank": 0.28, "turn_resp": 3.5, "sep_radius": 0.26, "sep_weight": 3.0,
-		"forage_radius": 1.50, "forage_boost": 1.40, "rest_chance": 0.0, "level_poise": false,
-		"traits": ["current_surf", "tidal_explorer"],
-	},
-	"yellowtang": {
-		"max_bank": 0.28, "turn_resp": 3.5, "sep_radius": 0.26, "sep_weight": 3.0,
-		"forage_radius": 1.50, "forage_boost": 1.40, "rest_chance": 0.0, "level_poise": false,
-		"traits": ["current_surf", "tidal_explorer"],
-	},
-	"mandarin": {
-		"max_bank": 0.16, "turn_resp": 2.8, "sep_radius": 0.22, "sep_weight": 2.8,
-		"forage_radius": 1.00, "forage_boost": 1.25, "rest_chance": 0.35, "level_poise": false,
-		"traits": ["bottom_forage", "hover_inspect"],
-	},
-	"puffer": {
-		"max_bank": 0.16, "turn_resp": 3.0, "sep_radius": 0.24, "sep_weight": 3.0,
-		"forage_radius": 1.55, "forage_boost": 1.40, "rest_chance": 0.50, "level_poise": true,
-		"traits": ["hover_inspect", "tidal_explorer"],
-	},
-	"bannerfish": {
-		"max_bank": 0.10, "turn_resp": 2.2, "sep_radius": 0.32, "sep_weight": 2.8,
-		"forage_radius": 1.35, "forage_boost": 1.28, "rest_chance": 0.40, "level_poise": true,
-		"traits": ["hover_inspect"],
-	},
-	"cardinal": {
-		"max_bank": 0.16, "turn_resp": 2.6, "sep_radius": 0.22, "sep_weight": 3.2,
-		"forage_radius": 1.30, "forage_boost": 1.30, "rest_chance": 0.45, "level_poise": true,
-		"school_radius": 0.68, "coh_w": 1.0, "ali_w": 0.9, "anchor_key": "", "anchor_w": 0.0,
-		"traits": ["schooling", "hover_inspect"],
-	},
-	"gramma": {
-		"max_bank": 0.20, "turn_resp": 3.8, "sep_radius": 0.22, "sep_weight": 3.4,
-		"forage_radius": 1.35, "forage_boost": 1.35, "rest_chance": 0.25, "level_poise": false,
-		"tether_radius": 0.48,
-		"traits": ["reef_tether"],
-	},
-	"danio": {
-		"max_bank": 0.30, "turn_resp": 4.2, "sep_radius": 0.17, "sep_weight": 5.5,
-		"forage_radius": 1.60, "forage_boost": 1.45, "rest_chance": 0.0, "level_poise": false,
-		"school_radius": 0.68, "coh_w": 1.8, "ali_w": 1.6, "anchor_key": "guppy", "anchor_w": 0.85,
-		"traits": ["schooling", "surface_cruise", "tidal_explorer"],
-	},
-	"rummynose": {
-		"max_bank": 0.32, "turn_resp": 4.4, "sep_radius": 0.16, "sep_weight": 6.0,
-		"forage_radius": 1.45, "forage_boost": 1.42, "rest_chance": 0.0, "level_poise": false,
-		"school_radius": 0.65, "coh_w": 2.1, "ali_w": 1.8, "anchor_key": "school", "anchor_w": 1.35,
-		"traits": ["schooling", "current_surf", "tidal_explorer"],
-	},
-	"corydoras": {
-		"max_bank": 0.16, "turn_resp": 3.0, "sep_radius": 0.20, "sep_weight": 3.2,
-		"forage_radius": 1.25, "forage_boost": 1.30, "rest_chance": 0.30, "level_poise": false,
-		"school_radius": 0.58, "coh_w": 1.1, "ali_w": 0.9, "anchor_key": "", "anchor_w": 0.0,
-		"traits": ["bottom_forage", "schooling"],
-	},
-	"gourami": {
-		"max_bank": 0.12, "turn_resp": 2.2, "sep_radius": 0.30, "sep_weight": 2.8,
-		"forage_radius": 1.45, "forage_boost": 1.30, "rest_chance": 0.50, "level_poise": true,
-		"traits": ["hover_inspect", "surface_cruise"],
-	},
-}
-
-func get_profile(species: String) -> Dictionary:
-	return SPECIES_PROFILES.get(species, DEFAULT_PROFILE)
+# 鱼群感知、状态与目标选择。物种参数由 Species 提供，移动和姿态交给 FishMotion。
+const State = FishMotion.State
+var _motion := FishMotion.new()
 
 func init_fish(f: Dictionary) -> void:
-	var profile := get_profile(String(f.get("species", "")))
+	var profile := Species.get_profile(String(f.get("species", "")))
 	f["profile"] = profile
 	f["traits"] = profile.get("traits", [])
 	f["ai_state"] = State.CRUISE
 	f["state_t"] = 0.0
+	f["bite_cooldown"] = 0.0
+	f["reaction"] = 0.85 + 0.15 * sin(float(f.get("swim_phase",0.0)))
 	if not f.has("pause_t"):
 		f["pause_t"] = 0.0
 
@@ -154,17 +24,62 @@ func has_trait(f: Dictionary, trait_name: String) -> bool:
 	var traits: Array = f.get("traits", [])
 	return trait_name in traits
 
+# Only living anemones provide a territory. Preview meshes and decorative
+# coral groups are not habitats. Rebuild once per step for all clownfish.
+func _collect_hosts(world: Node3D, nodes: Array, hosts: Dictionary, water: float) -> void:
+	for plant in nodes:
+		if not is_instance_valid(plant) or plant.is_queued_for_deletion(): continue
+		if plant.get_meta("coral_kind","") != "bubble_anemone" or not plant.is_visible_in_tree(): continue
+		var mesh := plant.get_node_or_null("Mesh") as MeshInstance3D
+		if not mesh or not mesh.mesh: continue
+		var bounds := mesh.get_aabb()
+		var crown: Vector3 = world.to_local(mesh.to_global(Vector3(0,bounds.end.y,0)))
+		if absf(crown.x) >= world.habitat.half_x or absf(crown.z) >= world.habitat.half_z: continue
+		var floor_y: float = world.habitat.sand_y(crown.x,crown.z)
+		if crown.y <= floor_y or crown.y > water-0.06 or water-floor_y < 0.28: continue
+		hosts[plant.get_instance_id()] = crown
+
+
 func step(world: Node3D, dt: float) -> void:
 	var fishes: Array = world.fishes
 	var pellets: Array = world.pellets
 	var obstacles: Array = world.obstacles
 	var rng: RandomNumberGenerator = world.rng
-	var is_tidal: bool = world.tidal_tank != null and world.tidal_tank.active
-	var water_y: float = world.tidal_tank.water_y if is_tidal else world.water_level
-	var tank_hx: float = world.tank_half_x
-	var tank_hz: float = world.tank_half_z
-	var drop_x: float = world.tidal_tank.DROP_X if is_tidal else 99.0
-	var shelf_y: float = world.tidal_tank.SHELF_Y if is_tidal else 0.0
+	var env: Habitat = world.habitat
+	_motion.begin_step(env)
+	var is_tidal := _motion.is_tidal
+	var water_y := _motion.water_y
+	var tank_hz := _motion.tank_hz
+	var drop_x: float = Habitat.DROP_X
+	var shelf_y: float = Habitat.SHELF_Y
+
+	var ebbing: bool = env.ebbing
+	var lanes := PackedFloat32Array()
+	var checked_exit := false
+	var hosts := {}
+	if world.designer:
+		_collect_hosts(world,world.designer.placed_nodes,hosts,water_y)
+	if is_tidal:
+		_collect_hosts(world,world.tidal_tank.coral_nodes,hosts,water_y)
+
+	# Rebuild each tick so editing and spawning take effect immediately.
+	# Preserve iteration order and sequential position updates.
+	var schools := {}
+	var positions := PackedVector3Array()
+	positions.resize(fishes.size())
+	for j in fishes.size():
+		var member: Dictionary = fishes[j]
+		positions[j] = member["pos"]
+		var key: String = member["species"]
+		if not schools.has(key):
+			schools[key] = []
+		schools[key].append(j)
+	var reefs := {}
+	for obs in obstacles:
+		if obs.get("reef",false):
+			var perch: Vector3 = Vector3(obs.pos.x,obs.top,obs.pos.z)
+			if perch.y < water_y-0.10 and water_y-env.sand_y(perch.x,perch.z) >= 0.28:
+				reefs[obs.id] = perch
 
 	for i in range(fishes.size()):
 		var f: Dictionary = fishes[i]
@@ -173,29 +88,33 @@ func step(world: Node3D, dt: float) -> void:
 		var profile: Dictionary = f["profile"]
 		var species: String = f["species"]
 		var pos: Vector3 = f["pos"]
-		var vel: Vector3 = f["vel"]
 		var spd: float = float(f["base_speed"]) * float(f["speed_var"])
 		var sw_ph: float = float(f["swim_phase"]) + dt * 2.0
 		f["swim_phase"] = sw_ph
 
-		var max_bank: float = float(profile.get("max_bank", 0.22))
 		var turn_resp: float = float(profile.get("turn_resp", 3.0))
 		var steer := Vector3.ZERO
 
 		# --- 1. 统一环境感知：水深与安全水位判断 ---
-		var local_sand_y := _sand_y(world, is_tidal, pos.x, pos.z)
+		var local_sand_y: float = env.sand_y(pos.x, pos.z)
 		var local_depth := water_y - local_sand_y
-		var shallow_danger := is_tidal and pos.x > drop_x - 0.08 and local_depth < 0.26
+		var territorial := has_trait(f,"reef_tether")
+		var shallow_danger := is_tidal and pos.x > drop_x - 0.08 and (local_depth < 0.26 or ebbing)
 
 		# --- 2. 饲料感知（最高主动优先级，但浅滩险境优先撤离） ---
 		var nearest_pellet_idx := -1
 		var nearest_pd: float = float(profile.get("forage_radius", 1.45))
-		if not shallow_danger:
+		f.bite_cooldown = maxf(0.0, f.bite_cooldown - dt)
+		if not shallow_danger and f.bite_cooldown <= 0.0:
 			for pi in range(pellets.size()):
 				var pp: Vector3 = pellets[pi]["pos"]
-				if is_tidal and pp.x > drop_x and (water_y - _sand_y(world, true, pp.x, pp.z)) < 0.22:
+				if is_tidal and pp.x > drop_x and (water_y - env.sand_y(pp.x, pp.z)) < 0.22:
 					continue
 				var d: float = pos.distance_to(pp)
+				# Nearby fish react to the splash first. A sinking pellet
+				# gradually attracts more distant fish within their own range.
+				var age: float = pellets[pi].get("age",0.0)
+				if not is_tidal and d > (0.48 + age*0.54)*f.reaction: continue
 				if d < nearest_pd:
 					nearest_pd = d
 					nearest_pellet_idx = pi
@@ -203,12 +122,23 @@ func step(world: Node3D, dt: float) -> void:
 		# --- 3. 通用四态状态机调度 ---
 		if shallow_danger:
 			f["ai_state"] = State.EVADE
-			# 顺着跌落沿口快速游回左侧深水安全区
-			var retreat_target := Vector3(drop_x - 0.45, clampf(water_y - 0.28, 0.36, water_y - 0.14), clampf(pos.z, -tank_hz + 0.25, tank_hz - 0.25))
-			var urgency := clampf((0.28 - local_depth) * 14.0, 2.2, 7.5)
-			steer += (retreat_target - pos).normalized() * urgency
-			spd *= 1.35
-			turn_resp = maxf(turn_resp, 4.8)
+			if not checked_exit:
+				lanes = TidalRoutes.swim_lanes(world)
+				checked_exit = true
+			# Head toward the open water between the rocks before the shelf dries.
+			var lane := pos.z
+			var best_lane := INF
+			for z in lanes:
+				var distance := absf(pos.z-z)
+				if distance < best_lane:
+					lane = z
+					best_lane = distance
+			var retreat_target := Vector3(drop_x - 0.45, minf(water_y-0.10,local_sand_y+0.16), lane)
+			if pos.x > drop_x+0.14 and absf(pos.z-lane) > 0.08:
+				retreat_target.x = maxf(drop_x+0.36,pos.x-0.28)
+			steer += (retreat_target - pos).normalized() * 4.5
+			spd = maxf(spd*1.35,0.58 + 0.24*smoothstep(0.35,1.35,pos.x-drop_x))
+			turn_resp = maxf(turn_resp, 7.0)
 		elif nearest_pellet_idx != -1:
 			f["ai_state"] = State.FORAGE
 			var ppos: Vector3 = pellets[nearest_pellet_idx]["pos"]
@@ -217,6 +147,7 @@ func step(world: Node3D, dt: float) -> void:
 			if nearest_pd < 0.11:
 				(pellets[nearest_pellet_idx]["node"] as Node3D).queue_free()
 				pellets.remove_at(nearest_pellet_idx)
+				if not is_tidal: f.bite_cooldown = rng.randf_range(1.2,3.0)
 				if world.has_method("_add_ripple") and ppos.y > water_y - 0.25:
 					world._add_ripple(ppos.x, ppos.z, 0.62)
 		else:
@@ -231,17 +162,16 @@ func step(world: Node3D, dt: float) -> void:
 			var handled_primary := false
 
 			if has_trait(f, "schooling"):
-				var res := _trait_schooling(world, f, i, profile, is_tidal, water_y, drop_x)
+				var res := _trait_schooling(world, f, i, schools[species], profile, is_tidal, water_y, drop_x)
 				steer += res.steer
 				spd *= res.speed_mul
 				handled_primary = res.primary
 
-			if has_trait(f, "reef_tether"):
-				var res := _trait_reef_tether(world, f, profile, rng, dt, is_tidal, water_y, drop_x, shelf_y)
-				steer += res.steer
-				spd *= res.speed_mul
+			if territorial:
+				var patrol := _reef_patrol(world,f,rng,dt,hosts if species == "clownfish" else reefs,is_tidal,water_y,drop_x)
+				steer += patrol.steer
+				spd *= patrol.speed_mul
 				handled_primary = true
-
 			if has_trait(f, "bottom_forage"):
 				var res := _trait_bottom_forage(world, f, rng, dt, is_tidal, water_y, drop_x)
 				steer += res.steer
@@ -261,99 +191,17 @@ func step(world: Node3D, dt: float) -> void:
 				if not (is_tidal and pos.x > drop_x and local_depth < 0.30):
 					steer.y += (pref_y - pos.y) * 0.55
 
-			if has_trait(f, "tidal_explorer") and is_tidal:
+			if has_trait(f, "tidal_explorer") and is_tidal and not territorial:
 				steer += _trait_tidal_explorer(world, f, water_y, drop_x, shelf_y)
 
-		# --- 5. 通用分离力（避免鱼群相互穿模） ---
-		var sep_r: float = float(profile.get("sep_radius", 0.26))
-		var sep_w: float = float(profile.get("sep_weight", 3.0))
-		for j in range(fishes.size()):
-			if i == j:
-				continue
-			var diff: Vector3 = pos - fishes[j]["pos"]
-			var d := diff.length()
-			if d < sep_r and d > 0.001:
-				steer += diff.normalized() * (sep_r - d) * sep_w
+		_motion.advance(world, f, positions, steer, spd, turn_resp, local_sand_y, dt)
+		# Later fish see the new position, exactly as in the original sequential update.
+		positions[i] = f.pos
 
-		# --- 6. 水流耦合（含逆流冲浪特化） ---
-		var current: Vector3 = world.get_water_current(pos)
-		if has_trait(f, "current_surf") and current.length() > 0.06:
-			steer -= current.normalized() * current.length() * 1.10
-		else:
-			steer += current * 0.80
-
-		# --- 7. 玻璃壁、底砂、水面与异形缸几何安全约束 ---
-		var margin := 0.22
-		if pos.x < -tank_hx + margin: steer.x += (-tank_hx + margin - pos.x) * 8.0
-		if pos.x >  tank_hx - margin: steer.x -= (pos.x - (tank_hx - margin)) * 8.0
-		if pos.z < -tank_hz + margin: steer.z += (-tank_hz + margin - pos.z) * 8.0
-		if pos.z >  tank_hz - margin: steer.z -= (pos.z - (tank_hz - margin)) * 8.0
-
-		if is_tidal:
-			var tc: Dictionary = world.tidal_tank.constrain_fish_geometry(pos, vel, steer)
-			pos = tc.pos
-			vel = tc.vel
-			steer = tc.steer
-		else:
-			var min_y := maxf(0.24, local_sand_y + 0.12)
-			if pos.y < min_y: steer.y += (min_y - pos.y) * 9.0
-			if pos.y > water_y - 0.14: steer.y -= (pos.y - (water_y - 0.14)) * 9.0
-
-		# --- 8. 障碍物平滑避让（石头 / 沉木 / 过滤进水管） ---
-		for obs in obstacles:
-			var diff: Vector3 = pos - obs["pos"]
-			if obs.has("node"):
-				var model: Node3D = obs.node
-				if not model.is_visible_in_tree():
-					continue
-				diff -= model.position - model.get_meta("initial_transform").origin
-			var d := diff.length()
-			var safe_r: float = float(obs["r"]) + 0.12
-			if d < safe_r and d > 0.001:
-				steer += diff.normalized() * (safe_r - d) * 9.5
-
-		# --- 9. 惯性速度积分、硬边界兜底与姿态渲染 ---
-		var desired_vel := vel + steer * dt * 2.2
-		if desired_vel.length() > 0.001:
-			desired_vel = desired_vel.normalized() * spd
-		var prev_dir := vel.normalized() if vel.length() > 0.001 else Vector3.FORWARD
-		vel = vel.lerp(desired_vel, clampf(dt * turn_resp, 0.0, 1.0))
-		pos += (vel + current * 0.30) * dt
-
-		pos.x = clampf(pos.x, -tank_hx + 0.10, tank_hx - 0.10)
-		pos.z = clampf(pos.z, -tank_hz + 0.10, tank_hz - 0.10)
-		var hard_min_y := (maxf(shelf_y + 0.11, _sand_y(world, true, pos.x, pos.z) + 0.07) if (is_tidal and pos.x > drop_x - 0.05) else 0.20)
-		var hard_max_y := maxf(hard_min_y + 0.02, water_y - 0.08)
-		pos.y = clampf(pos.y, hard_min_y, hard_max_y)
-		# 若处于浅滩且退潮水深已不足，硬把位置推回跌落沿口以防搁浅
-		if is_tidal and pos.x > drop_x - 0.04 and (water_y - _sand_y(world, true, pos.x, pos.z)) < 0.12:
-			pos.x = move_toward(pos.x, drop_x - 0.12, dt * 0.85)
-
-		f["pos"] = pos
-		f["vel"] = vel
-
-		var node := f["node"] as Node3D
-		node.position = pos
-		var fwd := vel.normalized()
-		if fwd.length() > 0.01:
-			var turn_cross: float = prev_dir.cross(fwd).y
-			var cur_roll: float = float(f["roll"])
-			cur_roll = lerpf(cur_roll, clampf(turn_cross * 9.0, -max_bank, max_bank), clampf(dt * 4.5, 0.0, 1.0))
-			f["roll"] = cur_roll
-			var up_vec := Vector3(sin(cur_roll), cos(cur_roll), 0.0).normalized()
-			if absf(fwd.dot(up_vec)) < 0.96:
-				node.look_at(pos + fwd, up_vec)
 
 # -----------------------------------------------------------------------------
 # 内部辅助：统一底砂高度采样与通用巡游
 # -----------------------------------------------------------------------------
-
-func _sand_y(world: Node3D, is_tidal: bool, x: float, z: float) -> float:
-	if is_tidal and world.tidal_tank:
-		return world.tidal_tank.sand_height_at(x, z)
-	if world.designer:
-		return world.designer.get_sand_height_at(x, z)
-	return 0.12
 
 func _pick_safe_target(world: Node3D, f: Dictionary, rng: RandomNumberGenerator, is_tidal: bool, water_y: float, drop_x: float) -> Vector3:
 	var mn: Vector3 = f["zone_min"]
@@ -363,22 +211,22 @@ func _pick_safe_target(world: Node3D, f: Dictionary, rng: RandomNumberGenerator,
 	var max_y := minf(mx.y, water_y - 0.14)
 	if is_tidal:
 		# 退潮浅水不足时，只把新目标选在左侧深水区；涨潮时允许探索浅水台地
-		var shallow_mid_depth: float = water_y - world.tidal_tank.shallow_sand_height(0.45, 0.0)
+		var shallow_mid_depth: float = water_y - world.habitat.sand_y(0.45, 0.0)
 		if shallow_mid_depth < 0.24 or not has_trait(f, "tidal_explorer"):
 			max_x = minf(max_x, drop_x - 0.22)
 	var tx := rng.randf_range(minf(mn.x, max_x), max_x)
 	var tz := rng.randf_range(mn.z, mx.z)
-	var floor_y := _sand_y(world, is_tidal, tx, tz) + 0.16
-	var lo_y := maxf(min_y, floor_y)
-	var hi_y := maxf(lo_y + 0.05, max_y)
+	var floor_y: float = world.habitat.sand_y(tx, tz) + 0.16
+	var hi_y := minf(water_y - 0.14, maxf(floor_y + 0.05, max_y))
+	var lo_y := minf(hi_y, maxf(min_y, floor_y))
 	return Vector3(tx, rng.randf_range(lo_y, hi_y), tz)
 
 func _base_cruise(world: Node3D, f: Dictionary, profile: Dictionary, rng: RandomNumberGenerator, dt: float, is_tidal: bool, water_y: float, drop_x: float) -> Vector3:
 	var pos: Vector3 = f["pos"]
 	f["retarget_t"] = float(f.get("retarget_t", 0.0)) - dt
 	var tgt: Vector3 = f["target"]
-	var tgt_unsafe := is_tidal and tgt.x > drop_x - 0.08 and (water_y - _sand_y(world, true, tgt.x, tgt.z)) < 0.24
-	if f["retarget_t"] <= 0.0 or pos.distance_to(tgt) < 0.22 or tgt_unsafe:
+	var tgt_unsafe: bool = is_tidal and tgt.x > drop_x - 0.08 and (water_y - world.habitat.sand_y(tgt.x, tgt.z)) < 0.24
+	if f["retarget_t"] <= 0.0 or pos.distance_to(tgt) < 0.22 or tgt_unsafe or tgt.y > water_y - 0.13:
 		f["target"] = _pick_safe_target(world, f, rng, is_tidal, water_y, drop_x)
 		f["retarget_t"] = rng.randf_range(3.8, 7.2)
 		var rc: float = float(profile.get("rest_chance", 0.0))
@@ -393,7 +241,7 @@ func _base_cruise(world: Node3D, f: Dictionary, profile: Dictionary, rng: Random
 # 第二层：物种特化行为模块（Traits）
 # -----------------------------------------------------------------------------
 
-func _trait_schooling(world: Node3D, f: Dictionary, idx: int, profile: Dictionary, is_tidal: bool, water_y: float, drop_x: float) -> Dictionary:
+func _trait_schooling(world: Node3D, f: Dictionary, idx: int, members: Array, profile: Dictionary, is_tidal: bool, water_y: float, drop_x: float) -> Dictionary:
 	var fishes: Array = world.fishes
 	var pos: Vector3 = f["pos"]
 	var species: String = f["species"]
@@ -401,8 +249,8 @@ func _trait_schooling(world: Node3D, f: Dictionary, idx: int, profile: Dictionar
 	var coh := Vector3.ZERO
 	var ali := Vector3.ZERO
 	var cnt := 0
-	for j in range(fishes.size()):
-		if idx == j or fishes[j]["species"] != species:
+	for j: int in members:
+		if idx == j:
 			continue
 		var d: float = pos.distance_to(fishes[j]["pos"])
 		if d < rad and d > 0.001:
@@ -422,7 +270,7 @@ func _trait_schooling(world: Node3D, f: Dictionary, idx: int, profile: Dictionar
 		primary = true
 		var anchor: Vector3 = world.school_anchor if anchor_key == "school" else world.guppy_anchor
 		if is_tidal:
-			var shallow_depth: float = water_y - world.tidal_tank.shallow_sand_height(0.45, 0.0)
+			var shallow_depth: float = water_y - world.habitat.sand_y(0.45, 0.0)
 			if shallow_depth < 0.26:
 				anchor.x = minf(anchor.x, drop_x - 0.45)
 			anchor.y = clampf(anchor.y, 0.36, water_y - 0.18)
@@ -430,34 +278,90 @@ func _trait_schooling(world: Node3D, f: Dictionary, idx: int, profile: Dictionar
 
 	var speed_mul := 1.0
 	if species == "tetra":
-		speed_mul = 0.88 + 0.18 * sin(world.school_time * 1.8)
+		speed_mul = 0.90 + 0.11 * sin(world.school_time * 1.8) + 0.08 * sin(float(f["swim_phase"]) * 0.82)
 	elif species == "guppy":
 		speed_mul = 0.76 + 0.32 * absf(sin(float(f["swim_phase"]) * 0.65))
 	return {"steer": steer, "speed_mul": speed_mul, "primary": primary}
 
-func _trait_reef_tether(world: Node3D, f: Dictionary, profile: Dictionary, rng: RandomNumberGenerator, dt: float, is_tidal: bool, water_y: float, drop_x: float, shelf_y: float) -> Dictionary:
-	var pos: Vector3 = f["pos"]
-	var home: Vector3 = world.CLOWN_HOME if f["species"] == "clownfish" else f["home"]
-	if is_tidal:
-		# 潮汐缸中：涨潮围绕跌落沿口礁石，退潮自动移到深水沿口内侧
-		var reef_y: float = world.tidal_tank.shallow_sand_height(drop_x + 0.16, 0.0)
-		if water_y - reef_y > 0.24:
-			home = Vector3(drop_x + 0.22, clampf(shelf_y + 0.24, shelf_y + 0.16, water_y - 0.14), 0.12)
-		else:
-			home = Vector3(drop_x - 0.42, clampf(water_y - 0.28, 0.36, water_y - 0.14), 0.12)
-	f["retarget_t"] = float(f.get("retarget_t", 0.0)) - dt
-	if f["retarget_t"] <= 0.0 or pos.distance_to(f["target"]) < 0.14:
-		var off := Vector3(rng.randf_range(-0.26, 0.26), rng.randf_range(-0.10, 0.18), rng.randf_range(-0.22, 0.24))
-		f["target"] = home + off
-		f["retarget_t"] = rng.randf_range(1.6, 3.2)
-	var steer: Vector3 = (f["target"] - pos) * 2.3
-	steer.y += sin(float(f["swim_phase"]) * 2.1) * 0.45
-	var tether_r: float = float(profile.get("tether_radius", 0.42))
-	var hd := pos.distance_to(home)
-	if hd > tether_r:
-		steer += (home - pos).normalized() * (hd - tether_r) * 4.8
-	var speed_mul := 0.72 + 0.35 * pow(sin(float(f["swim_phase"]) * 1.15), 2.0)
-	return {"steer": steer, "speed_mul": speed_mul}
+# Without a host, roam the open tank. Otherwise patrol the real habitat. Pick reachable
+# destinations once per leg, accounting for the current tank and moved rocks.
+func _reef_patrol(world: Node3D, f: Dictionary, rng: RandomNumberGenerator, dt: float,
+		hosts: Dictionary, tidal: bool, water: float, drop_x: float) -> Dictionary:
+	var pos: Vector3 = f.pos
+	var vel: Vector3 = f.vel
+	var goal: Vector3 = f.target
+	var host_id: int = f.get("host_id",0)
+	var old_home: Vector3 = f.get("host_position",Vector3.ZERO)
+	var nearest_host := INF
+	var selected := 0
+	for id in hosts:
+		var distance := pos.distance_to(hosts[id])
+		if id == host_id: distance -= 0.25 # Avoid alternating between two nearby hosts.
+		if distance < nearest_host:
+			nearest_host = distance
+			selected = id
+	var home: Vector3 = hosts.get(selected,Vector3.ZERO)
+	var free := selected == 0
+	var changed: bool = f.get("tank_size") != Vector3(world.habitat.half_x,water,world.habitat.half_z) and not tidal
+	changed = changed or selected != host_id or old_home.distance_to(home) > 0.025 or f.get("tidal",tidal) != tidal
+	if changed:
+		f.erase("reef_time")
+		f.reef_hold = false
+	f.tank_size = Vector3(world.habitat.half_x,water,world.habitat.half_z)
+	f.host_id = selected
+	f.host_position = home
+	f.tidal = tidal
+	var remaining := float(f.get("reef_time", 0.0)) - dt
+	var holding := bool(f.get("reef_hold", false))
+	# Abandon a missed waypoint before the fish circles it.
+	var missed := float(f.get("reef_turn",0.0)) >= 2.85
+	if not holding and f.has("reef_time") and (pos.distance_to(goal) < 0.095 or remaining <= 0.0 or missed):
+		holding = true
+		remaining = rng.randf_range(0.45, 1.65)
+		goal = pos
+	if remaining <= 0.0:
+		holding = false
+		f.reef_turn = 0.0
+		var x_limit: float = world.habitat.half_x - 0.24
+		var z_limit: float = world.habitat.half_z - 0.23
+		var max_x := x_limit
+		if tidal and water - world.habitat.sand_y(drop_x+0.2,0) < 0.30:
+			max_x = drop_x - 0.24
+		var best := -INF
+		for attempt in 12:
+			var point: Vector3
+			if free:
+				point = Vector3(rng.randf_range(-x_limit,max_x),rng.randf_range(0.28,water-0.16),rng.randf_range(-z_limit,z_limit))
+			else:
+				point = home + Vector3(rng.randf_range(-0.42,0.42),rng.randf_range(-0.04,0.28),rng.randf_range(-0.35,0.35))
+				point.x = clampf(point.x,-x_limit,max_x)
+				point.z = clampf(point.z,-z_limit,z_limit)
+			var floor_y: float = world.habitat.sand_y(point.x,point.z)
+			if floor_y + 0.29 > water: continue
+			point.y = clampf(point.y,floor_y+0.14,water-0.14)
+			var leg := point - pos
+			var score := minf(leg.length(),1.15 if free else 0.48) + 0.14 * vel.normalized().dot(leg.normalized())
+			score -= absf(leg.y)*(0.20 if free else 0.55)
+			score -= 16.0 * world.hardscape.push(point,0.13).length()
+			for fraction in [0.25,0.5,0.75]:
+				score -= 4.0 * world.hardscape.push(pos.lerp(point,fraction),0.10).length()
+			for other in world.fishes:
+				if other.species == f.species and other.node != f.node:
+					score -= maxf(0.0,0.25-point.distance_to(other.target))
+			if score > best:
+				best = score
+				goal = point
+		remaining = clampf(pos.distance_to(goal)/float(f.base_speed)+1.5,2.4,10.0 if free else 5.8)
+	f.reef_hold = holding
+	f.reef_time = remaining
+	f.target = goal
+	if holding:
+		f.ai_state = State.REST
+		return {"steer":Vector3.ZERO,"speed_mul":0.0}
+	var delta := goal-pos
+	var pace := lerpf(0.18,0.94,smoothstep(0.08,0.36,delta.length()))
+	return {"steer":delta.normalized()*1.12,"speed_mul":pace}
+
 
 func _trait_hover_inspect(f: Dictionary, profile: Dictionary, sw_ph: float) -> Dictionary:
 	var y_damp := 0.45 if bool(profile.get("level_poise", false)) else 1.0
@@ -472,10 +376,10 @@ func _trait_bottom_forage(world: Node3D, f: Dictionary, rng: RandomNumberGenerat
 	var pos: Vector3 = f["pos"]
 	f["retarget_t"] = float(f.get("retarget_t", 0.0)) - dt
 	if f["retarget_t"] <= 0.0 or pos.distance_to(f["target"]) < 0.18:
-		var max_x: float = (drop_x - 0.20) if is_tidal else (float(world.tank_half_x) - 0.25)
-		var tx := rng.randf_range(-world.tank_half_x + 0.25, max_x)
-		var tz := rng.randf_range(-world.tank_half_z + 0.22, world.tank_half_z - 0.22)
-		var sy := _sand_y(world, is_tidal, tx, tz)
+		var max_x: float = (drop_x - 0.20) if is_tidal else (float(world.habitat.half_x) - 0.25)
+		var tx := rng.randf_range(-world.habitat.half_x + 0.25, max_x)
+		var tz := rng.randf_range(-world.habitat.half_z + 0.22, world.habitat.half_z - 0.22)
+		var sy: float = world.habitat.sand_y(tx, tz)
 		f["target"] = Vector3(tx, minf(sy + rng.randf_range(0.11, 0.20), water_y - 0.14), tz)
 		f["retarget_t"] = rng.randf_range(2.6, 5.2)
 		if rng.randf() < 0.45:
@@ -490,7 +394,7 @@ func _trait_bottom_forage(world: Node3D, f: Dictionary, rng: RandomNumberGenerat
 
 func _trait_tidal_explorer(world: Node3D, f: Dictionary, water_y: float, drop_x: float, shelf_y: float) -> Vector3:
 	# 涨潮满水时，鼓励浅滩探索型鱼种偶尔游上右侧浅水台地觅食；落水时交给 EVADE 撤回深区
-	var shallow_depth: float = water_y - world.tidal_tank.shallow_sand_height(0.55, 0.0)
+	var shallow_depth: float = water_y - world.habitat.sand_y(0.55, 0.0)
 	if shallow_depth < 0.30:
 		return Vector3.ZERO
 	var phase := sin(world.school_time * 0.22 + float(f["swim_phase"]) * 0.08)

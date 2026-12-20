@@ -52,6 +52,7 @@ var cam_pitch := -0.155
 var cam_dist := 5.95
 var cam_target := Vector3(0.20, 0.52, -0.10)
 var is_dragging := false
+var focus := preload("res://scripts/creature_focus.gd").new()
 var last_mouse := Vector2.ZERO
 
 var sun_light: DirectionalLight3D
@@ -69,6 +70,11 @@ var glass_edge_mat: ShaderMaterial
 var pipe_glass_mat: ShaderMaterial
 var volume_mat: StandardMaterial3D
 var caustics_mats: Array[ShaderMaterial] = []
+var synced_flow_materials := 0
+var _last_flow_dir := Vector3.ZERO
+var _last_flow_strength := -1.0
+var showroom: Control
+var stock_specs := {}
 var fish_mats: Array[ShaderMaterial] = []
 var led_strip_mat: StandardMaterial3D
 var sky_backdrop_mat: ShaderMaterial
@@ -88,6 +94,15 @@ const ShrimpColony = preload("res://scripts/shrimp_colony.gd")
 const CrabColony = preload("res://scripts/crab_colony.gd")
 const BottomCritters = preload("res://scripts/bottom_critters.gd")
 const FilterSystem = preload("res://scripts/filter_system.gd")
+const EXOTIC_PATH := "res://scripts/exotic_fauna_pack.gd"
+# Loaded at runtime so the tank still starts while the exotic pack is absent.
+var ExoticFaunaPack: Script = load(EXOTIC_PATH) if ResourceLoader.exists(EXOTIC_PATH) else null
+const Species = preload("res://scripts/ai/species.gd")
+const CRITTER_GROUPS = Species.CRITTER_GROUPS
+const CRITTER_LIMITS = Species.CRITTER_LIMITS
+var habitat := preload("res://scripts/ai/habitat.gd").new(self)
+var nav_cache := preload("res://scripts/ai/tidal_routes.gd").new()
+var food_registry := preload("res://scripts/ai/food_registry.gd").new()
 var designer: Designer
 var tidal_tank: TidalTank
 var fish_ai := FishAI.new()
@@ -95,6 +110,7 @@ var filter_sys: FilterSystem
 var shrimp_colony: ShrimpColony
 var crab_colony: CrabColony
 var bottom_critters: BottomCritters
+var exotic_fauna: Node3D
 var freshwater_nodes: Array[Node3D] = []
 var tide_btn: Button
 var orig_sand_inst: Node3D
@@ -124,21 +140,40 @@ var surface_ripples: Array[Vector4] = []
 var ripple_cursor := 0
 var ripple_spawn_t := 0.0
 var school_time := 0.0
+
+# Persistent destinations shared by schoolmates. Choose a new stretch of
+# open water only on arrival, with a short glide into each change of course.
+class SchoolRoute:
+	var pos: Vector3
+	var goal: Vector3
+	var velocity := Vector3.ZERO
+	var pace := 0.0
+
+	func _init(start: Vector3):
+		pos = start
+		goal = start
+
+	func advance(dt: float, random: RandomNumberGenerator, upper: bool) -> Vector3:
+		if pos.distance_to(goal) < 0.10:
+			for attempt in 6:
+				goal = Vector3(random.randf_range(-1.12,1.12),
+					random.randf_range(0.86,1.10) if upper else random.randf_range(0.52,0.90),
+					random.randf_range(-0.48,0.48))
+				if pos.distance_to(goal) > 0.52: break
+			pace = random.randf_range(0.10,0.20) if upper else random.randf_range(0.16,0.31)
+		var delta := goal - pos
+		velocity = velocity.lerp(delta.limit_length(pace),1.0-exp(-2.5*dt))
+		pos += velocity*dt
+		return pos
+
+var midwater_route := SchoolRoute.new(school_anchor)
+var upper_route := SchoolRoute.new(guppy_anchor)
 var rng := RandomNumberGenerator.new()
 
-# Coral anemone reef home for Clownfish symbiosis (Godot coords: Blender (x, y, z) -> (x, z, -y))
-const CLOWN_HOME := Vector3(0.96, 0.44, 0.16)
-
 # Soft obstacle spheres inside the tank (matching Seiryu rocks + driftwood + coral bases in Godot coords!)
-var obstacles := [
-	{"pos": Vector3(-0.92, 0.40, -0.22), "r": 0.46}, # Oyaishi main rock
-	{"pos": Vector3( 0.96, 0.34, -0.14), "r": 0.40}, # Fukuishi right rock
-	{"pos": Vector3(-0.48, 0.22,  0.22), "r": 0.26}, # Soeishi left
-	{"pos": Vector3( 0.56, 0.20,  0.26), "r": 0.24}, # Soeishi right
-	{"pos": Vector3( 0.06, 0.20, -0.34), "r": 0.28}, # Center slate
-	{"pos": Vector3(-0.55, 0.65, -0.08), "r": 0.28}, # Driftwood core
-	{"pos": Vector3(-1.44, 0.85, -0.52), "r": 0.14}, # Lily-pipe inflow strainer
-]
+var obstacles: Array[Dictionary] = []
+var hardscape := preload("res://scripts/hardscape.gd").new()
+var pipe_position := Vector3(-1.44,0.85,-0.52)
 
 # Screenshot verification mode (--verify-shots)
 var verify_mode := false
@@ -146,7 +181,55 @@ var verify_timer := 0.0
 var verify_stage := 0
 var verify_dir := ProjectSettings.globalize_path("res://").path_join("../godot_shots").simplify_path()
 
+# Bound 3D shading cost on Retina displays. Godot composites the HUD at native resolution.
+const MAC_3D_PIXELS := 1800000.0
+
+func _update_render_size() -> void:
+	var viewport := get_viewport()
+	var pixels := viewport.get_visible_rect().size
+	var scale_3d := minf(1.0, sqrt(MAC_3D_PIXELS / maxf(pixels.x * pixels.y, 1.0)))
+	viewport.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR if scale_3d < 1.0 else Viewport.SCALING_3D_MODE_BILINEAR
+	viewport.scaling_3d_scale = scale_3d
+
+# On macOS an unfocused window can still be visible on another display.
+# Poll the drawable state even while this scene and its children sleep.
+var _occluded_since := -1
+var _sleeping := false
+var _saved_limit := 0
+var _saved_mode := Node.PROCESS_MODE_INHERIT
+
+func _check_visibility() -> void:
+	if DisplayServer.window_can_draw():
+		_occluded_since = -1
+		_wake_aquarium()
+	elif _occluded_since < 0:
+		_occluded_since = Time.get_ticks_msec()
+	elif not _sleeping and Time.get_ticks_msec() - _occluded_since >= 300:
+		_saved_limit = Engine.max_fps
+		_saved_mode = process_mode
+		_sleeping = true
+		process_mode = Node.PROCESS_MODE_DISABLED
+		Engine.max_fps = 10 if _saved_limit == 0 else mini(10, _saved_limit)
+
+func _wake_aquarium() -> void:
+	if _sleeping:
+		Engine.max_fps = _saved_limit
+		process_mode = _saved_mode
+		_sleeping = false
+
+func _exit_tree() -> void:
+	if get_tree().process_frame.is_connected(_check_visibility):
+		get_tree().process_frame.disconnect(_check_visibility)
+	_wake_aquarium()
+
 func _ready() -> void:
+	if OS.has_feature("macos") and DisplayServer.get_name() != "headless":
+		get_viewport().msaa_3d = Viewport.MSAA_DISABLED
+		get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
+		get_viewport().size_changed.connect(_update_render_size)
+		_update_render_size()
+		if get_tree().current_scene == self and not OS.get_cmdline_user_args().has("--verify-shots"):
+			get_tree().process_frame.connect(_check_visibility)
 	rng.seed = 202612
 	for arg in OS.get_cmdline_user_args():
 		if arg == "--verify-shots":
@@ -167,6 +250,8 @@ func _ready() -> void:
 	_spawn_all_fish()
 	_build_camera()
 	_build_ui()
+	food_registry.setup(self)
+	focus.setup(self)
 	_init_ripples()
 	_apply_mood(0)
 
@@ -347,7 +432,7 @@ func _build_studio_room() -> void:
 	led_mi.material_override = led_strip_mat
 	add_child(led_mi); tank_hide_list.append(led_mi)
 
-func _apply_caustics_recursive(node: Node, sway: float, rough: float) -> void:
+func _apply_caustics_recursive(node: Node, sway: float, rough: float, track := true) -> void:
 	if node is MeshInstance3D:
 		var mi := node as MeshInstance3D
 		if mi.mesh != null:
@@ -359,7 +444,7 @@ func _apply_caustics_recursive(node: Node, sway: float, rough: float) -> void:
 			sm.set_shader_parameter("flow_origin", flow_origin)
 			sm.set_shader_parameter("flow_dir", FLOW_DIR.normalized())
 			sm.set_shader_parameter("flow_strength", 1.0 if filter_flow_enabled else 0.15)
-			caustics_mats.append(sm)
+			if track: caustics_mats.append(sm)
 			var original := mi.mesh.surface_get_material(0)
 			if original and original.resource_name.begins_with("Botanical"):
 				sm.set_shader_parameter("botanical", true)
@@ -368,13 +453,13 @@ func _apply_caustics_recursive(node: Node, sway: float, rough: float) -> void:
 					var part := sm
 					if i > 0:
 						part = sm.duplicate()
-						caustics_mats.append(part)
+						if track: caustics_mats.append(part)
 					part.set_shader_parameter("broad_leaf", "Leaf" in mi.mesh.surface_get_material(i).resource_name)
 					mi.set_surface_override_material(i, part)
 			else:
 				mi.material_override = sm
 	for ch in node.get_children():
-		_apply_caustics_recursive(ch, sway, rough)
+		_apply_caustics_recursive(ch, sway, rough, track)
 
 func _apply_pipe_glass_recursive(node: Node) -> void:
 	if node is MeshInstance3D:
@@ -673,7 +758,7 @@ func _fit_tank_to_sand() -> void:
 	for part in filter_parts:
 		part.position+=new_lily_offset-lily_offset
 	lily_offset=new_lily_offset
-	obstacles[6].pos=Vector3(-1.44,clampf(.85+dh,.25,water_level-.10),-.52)+Vector3(new_lily_offset.x,0.,new_lily_offset.z)
+	pipe_position=Vector3(-1.44,clampf(.85+dh,.25,water_level-.10),-.52)+Vector3(new_lily_offset.x,0.,new_lily_offset.z)
 	_sync_filter_params()
 	if not designer.active:
 		for mat in caustics_mats:
@@ -758,7 +843,7 @@ func _build_bubbles() -> void:
 		jet_bubbles.append(jb)
 		_reset_jet_bubble(jb, float(jb["age"]))
 
-func _setup_fish_materials(node: Node, freq: float, amp: float, phase: float, base_emit: float) -> void:
+func _setup_fish_materials(node: Node, freq: float, amp: float, phase: float, base_emit: float, track := true) -> void:
 	if node is MeshInstance3D:
 		var mi := node as MeshInstance3D
 		if mi.mesh != null:
@@ -775,6 +860,10 @@ func _setup_fish_materials(node: Node, freq: float, amp: float, phase: float, ba
 				sm.set_shader_parameter("detailed", mname.begins_with("Detail"))
 				sm.set_shader_parameter("fin", "DetailFin" in mname)
 				sm.set_shader_parameter("eye", "DetailEye" in mname)
+				if orig_m is ShaderMaterial and orig_m.shader == shader_fish:
+					sm.set_shader_parameter("freshwater", orig_m.get_shader_parameter("freshwater"))
+					sm.set_shader_parameter("eye", mname.ends_with("Eye"))
+					sm.set_shader_parameter("fin", mname.ends_with("Fin"))
 				sm.set_shader_parameter("swim_freq", freq)
 				sm.set_shader_parameter("swim_amp", amp)
 				sm.set_shader_parameter("phase_offset", phase)
@@ -790,12 +879,14 @@ func _setup_fish_materials(node: Node, freq: float, amp: float, phase: float, ba
 				else:
 					sm.set_shader_parameter("emissive_boost", base_emit)
 					sm.set_shader_parameter("roughness_val", 0.42)
-				fish_mats.append(sm)
+				if track: fish_mats.append(sm)
 				mi.set_surface_override_material(s, sm)
 	for ch in node.get_children():
-		_setup_fish_materials(ch, freq, amp, phase, base_emit)
+		_setup_fish_materials(ch, freq, amp, phase, base_emit, track)
 
 func _spawn_fish_one(species: String, ps: PackedScene, pos: Vector3, sc: float, speed: float, freq: float, amp: float, zone_min: Vector3, zone_max: Vector3, base_emit: float) -> void:
+	if not stock_specs.has(species):
+		stock_specs[species] = {"scene": ps, "length": sc, "speed": speed, "freq": freq, "amp": amp, "emit": base_emit, "index": fishes.size()}
 	var pivot := Node3D.new()
 	var inst := ps.instantiate()
 	var phase := rng.randf_range(0.0, TAU)
@@ -853,7 +944,7 @@ func _spawn_all_fish() -> void:
 				rng.randf_range(0.42, 0.52), rng.randf_range(10.0, 12.2), 0.082,
 				Vector3(-1.35, 0.36, -0.60), Vector3(1.35, 1.18, 0.62), 0.14)
 
-	# 3. Three Nano Clownfish (小丑鱼) hovering playfully around their right coral anemone home!
+	# 3. Initial clownfish positions. Patrols depend on real anemones in the tank.
 	if ps_clown:
 		_spawn_fish_one("clownfish", ps_clown, Vector3(0.90, 0.48, 0.18), 0.19, 0.25, 7.6, 0.085,
 			Vector3(0.68, 0.30, -0.10), Vector3(1.24, 0.68, 0.46), 0.06)
@@ -903,10 +994,8 @@ func _spawn_all_fish() -> void:
 
 	for entry in Collection.ENTRIES:
 		var home: Vector3 = entry[2]
-		var radius := Vector3(.46,.13,.32)
 		_spawn_fish_one(entry[0], Collection.model(entry[0]), home, entry[3], entry[4], entry[5], entry[6],
-			(home-radius).max(Vector3(-1.24,.27,-.48)), (home+radius).min(Vector3(1.24,1.02,.54)), .055)
-		fishes.back()["patrol"] = true
+			Vector3(-1.24,maxf(.27,home.y-.13),-.54), Vector3(1.24,minf(1.02,home.y+.13),.54), .055)
 
 	# 7. Procedural freshwater ornamental fish pack (斑马鱼 / 红鼻剪刀 / 熊猫鼠鱼 / 珍珠马甲)
 	var fw_spawns := [
@@ -914,10 +1003,13 @@ func _spawn_all_fish() -> void:
 		["rummynose", 4, Vector3(-0.55, 0.72, -0.05), Vector3(-1.30, 0.40, -0.54), Vector3(1.28, 1.12, 0.54)],
 		["corydoras", 3, Vector3(-0.48, 0.24, 0.16), Vector3(-1.25, 0.18, -0.48), Vector3(1.15, 0.36, 0.48)],
 		["gourami", 2, Vector3(0.18, 0.88, -0.10), Vector3(-1.05, 0.54, -0.46), Vector3(1.05, 1.12, 0.48)],
+		["german_ram", 2, Vector3(0.36, 0.42, 0.18), Vector3(-1.10, 0.28, -0.44), Vector3(1.15, 0.78, 0.50)],
+		["threadfin_rainbow", 4, Vector3(0.10, 0.96, 0.10), Vector3(-1.25, 0.62, -0.50), Vector3(1.25, 1.14, 0.52)],
 	]
 	for spec in fw_spawns:
 		var fid: String = spec[0]
 		var entry: Dictionary = FreshwaterPack.get_entry(fid)
+		if entry.is_empty(): continue
 		var count: int = int(spec[1])
 		var center: Vector3 = spec[2]
 		for _k in range(count):
@@ -925,12 +1017,20 @@ func _spawn_all_fish() -> void:
 			_spawn_procedural_fish(fid, center + off, float(entry["body_len"]), float(entry["speed"]),
 				float(entry["swim_freq"]), float(entry["swim_amp"]), spec[3], spec[4], float(entry["base_emit"]))
 
+	_refresh_school_description()
+
+func _refresh_school_description() -> void:
 	var species_set := {}
 	for fish in fishes:
 		species_set[fish["species"]] = true
-	school_description = "%d 物种 %d 尾鱼群 · 虾蟹螺生态" % [species_set.size(), fishes.size()]
+	var critters := 0
+	for id in CRITTER_GROUPS:
+		if id != "pleco": critters += stock_count(id)
+	school_description = "%d 物种 %d 尾鱼群 · %d 只虾蟹螺与奇趣生物" % [species_set.size(), fishes.size(), critters] if critters > 0 else "%d 物种 %d 尾鱼群 · 虾蟹螺生态" % [species_set.size(), fishes.size()]
 
 func _spawn_procedural_fish(species: String, pos: Vector3, sc: float, speed: float, freq: float, amp: float, zone_min: Vector3, zone_max: Vector3, base_emit: float) -> void:
+	if not stock_specs.has(species):
+		stock_specs[species] = {"scene": null, "length": sc, "speed": speed, "freq": freq, "amp": amp, "emit": base_emit, "index": fishes.size()}
 	var pivot := Node3D.new()
 	var inst := FreshwaterPack.build(species, detailed_fish)
 	var phase := rng.randf_range(0.0, TAU)
@@ -940,6 +1040,7 @@ func _spawn_procedural_fish(species: String, pos: Vector3, sc: float, speed: flo
 	pivot.scale = Vector3.ONE * sc
 	add_child(pivot); tank_hide_list.append(pivot)
 	freshwater_nodes.append(inst)
+	pivot.set_meta("uses_freshwater_mesh", true)
 
 	var dir := Vector3(rng.randf_range(-1.0, 1.0), rng.randf_range(-0.12, 0.12), rng.randf_range(-1.0, 1.0)).normalized()
 	fishes.append({
@@ -1035,7 +1136,7 @@ func _build_ui() -> void:
 	var vbox := VBoxContainer.new()
 	top_panel.add_child(vbox)
 	var title := Label.new()
-	title.text = "琉璃生态缸 · Aquarium"
+	title.text = "琉璃生态缸   ·   单击生物追踪"
 	title.add_theme_font_size_override("font_size", 16)
 	title.add_theme_color_override("font_color", Color(0.92, 0.97, 1.0))
 	vbox.add_child(title)
@@ -1091,7 +1192,7 @@ func _build_ui() -> void:
 	var nav := PanelContainer.new()
 	hud_root.add_child(nav)
 	nav.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
-	nav.offset_left = -442
+	nav.offset_left = -570
 	nav.offset_right = -20
 	nav.offset_top = 18
 	nav.add_theme_stylebox_override("panel", sb)
@@ -1101,6 +1202,8 @@ func _build_ui() -> void:
 	designer = Designer.new()
 	designer.styles = styles
 	designer.generator.styles = styles
+	var stock_button := designer.generator._button(actions, "放鱼 · 展台   I", _open_showroom, true)
+	stock_button.focus_mode = Control.FOCUS_NONE
 	styles.add_button(actions,designer.generator)
 	design_btn = designer.generator._button(actions, "造景编辑   Tab", _toggle_design_mode)
 	generator_btn = designer.generator._button(actions, "程序化生成   G", _open_generator, true)
@@ -1122,10 +1225,8 @@ func _build_ui() -> void:
 				preset.rock_variation=0.
 				preset.rock_yaw=fposmod(rock.rotation.y,TAU)
 				designer.register_preset(rock,1,preset,Designer.Template.ROCK_NAMES[form])
-				obstacles[[4,1,0,2,3][form]].node=rock
 		elif "driftwood" in group.scene_file_path:
 			designer.register_preset(group,2,null,"沉木组合",Vector3(-1.08,.1,-.26))
-			obstacles[5].node=group
 		elif "corals" in group.scene_file_path:
 			designer.register_preset(group,3,null,"珊瑚组合",Vector3(.95,.12,.1))
 		else:
@@ -1148,6 +1249,7 @@ func _build_ui() -> void:
 	filter_sys = FilterSystem.new()
 	add_child(filter_sys)
 	filter_sys.setup()
+	_sync_filter_params()
 	designer.filter_mode_changed.connect(_on_filter_mode_changed)
 	shrimp_colony = ShrimpColony.new()
 	add_child(shrimp_colony)
@@ -1158,6 +1260,11 @@ func _build_ui() -> void:
 	bottom_critters = BottomCritters.new()
 	add_child(bottom_critters)
 	bottom_critters.setup(self, shader_caustics, styles.detailed)
+	if ExoticFaunaPack:
+		exotic_fauna = ExoticFaunaPack.new()
+		add_child(exotic_fauna)
+		exotic_fauna.setup(self, shader_caustics, styles.detailed)
+	_refresh_school_description()
 	designer.tank_mode_changed.connect(_on_tank_mode_changed)
 	if designer.tide_test_btn:
 		for conn in designer.tide_test_btn.pressed.get_connections():
@@ -1166,6 +1273,7 @@ func _build_ui() -> void:
 	if designer.tide_auto_chk:
 		designer.tide_auto_chk.toggled.connect(func(on): tidal_tank.auto_cycle = on)
 	designer.start_blank_empty_scene()
+	_refresh_obstacles()
 	get_viewport().size_changed.connect(_update_camera_transform)
 
 func _on_tank_mode_changed(mode: int) -> void:
@@ -1201,6 +1309,14 @@ func _on_tank_mode_changed(mode: int) -> void:
 			dock.offset_right = 450 if is_tidal else 332
 	_sync_filter_params()
 	_refresh_tide_buttons()
+	food_registry.clear_all()
+	nav_cache.invalidate()
+	if shrimp_colony and shrimp_colony.has_method("clear_foraging"):
+		shrimp_colony.clear_foraging()
+	if crab_colony and crab_colony.has_method("clear_foraging"):
+		crab_colony.clear_foraging()
+	if bottom_critters and bottom_critters.has_method("clear_foraging"):
+		bottom_critters.clear_foraging()
 
 func _on_filter_mode_changed(fmode: int) -> void:
 	if filter_sys == null:
@@ -1227,6 +1343,7 @@ func _sync_filter_params() -> void:
 	filter_sys.flow_enabled = filter_flow_enabled
 	var is_tidal := tidal_tank != null and tidal_tank.active
 	var wy: float = tidal_tank.water_y if is_tidal else water_level
+	var previous_origin := flow_origin
 	flow_origin = filter_sys.get_flow_origin(tank_half_x, wy, is_tidal)
 	var fdir: Vector3 = filter_sys.get_flow_dir()
 	var fs: float = filter_sys.get_flow_strength()
@@ -1239,10 +1356,20 @@ func _sync_filter_params() -> void:
 			wm.set_shader_parameter("flow_strength", fs)
 			wm.set_shader_parameter("wave_speed", ws)
 			wm.set_shader_parameter("wave_height", wh)
-	for cm in caustics_mats:
-		cm.set_shader_parameter("flow_origin", flow_origin)
-		cm.set_shader_parameter("flow_dir", fdir)
-		cm.set_shader_parameter("flow_strength", fs)
+	# Pulsing pumps vary strength every frame but keep the same direction.
+	var changed := synced_flow_materials != caustics_mats.size()
+	if changed or previous_origin != flow_origin:
+		for cm in caustics_mats:
+			cm.set_shader_parameter("flow_origin", flow_origin)
+	if changed or _last_flow_dir != fdir:
+		for cm in caustics_mats:
+			cm.set_shader_parameter("flow_dir", fdir)
+	if changed or _last_flow_strength != fs:
+		for cm in caustics_mats:
+			cm.set_shader_parameter("flow_strength", fs)
+	_last_flow_dir = fdir
+	_last_flow_strength = fs
+	synced_flow_materials = caustics_mats.size()
 	if pipe_glass_mat:
 		pipe_glass_mat.set_shader_parameter("flow_speed", 3.2 if filter_flow_enabled else 0.6)
 
@@ -1281,7 +1408,9 @@ func _apply_style(value: bool) -> void:
 	for model in equipment:
 		styles.apply(model,"hardware")
 	for fish in fishes:
-		styles.apply(fish.node,"fish")
+		# The procedural pack provides both meshes without subdivision.
+		if not fish.node.has_meta("uses_freshwater_mesh"):
+			styles.apply(fish.node,"fish")
 	for fn in freshwater_nodes:
 		FreshwaterPack.set_detailed(fn, value)
 	if tidal_tank:
@@ -1292,6 +1421,8 @@ func _apply_style(value: bool) -> void:
 		crab_colony.set_detailed(value)
 	if bottom_critters:
 		bottom_critters.set_detailed(value)
+	if exotic_fauna:
+		exotic_fauna.set_detailed(value)
 	for model in default_scape_list:
 		var kind := "plant"
 		if "rocks" in model.scene_file_path: kind = "stone"
@@ -1299,7 +1430,116 @@ func _apply_style(value: bool) -> void:
 		styles.apply(model,kind)
 	designer.apply_style(value)
 
+func _open_showroom() -> void:
+	focus.stop(self)
+	if is_instance_valid(showroom) or designer.active or designer.generator.visible: return
+	is_dragging = false
+	var panel := preload("res://scripts/fish_showroom.gd").new()
+	showroom = panel
+	ui_canvas.add_child(panel)
+	panel.setup(self)
+
+func critter_colony(id: String) -> Node3D:
+	match CRITTER_GROUPS.get(id, ""):
+		"shrimp": return shrimp_colony
+		"crab": return crab_colony
+		"snail": return bottom_critters
+		"exotic": return exotic_fauna
+	return null
+
+func stock_count(id: String) -> int:
+	if id == "ray": return int(designer.burrow.visible)
+	if id == "pleco": return bottom_critters._plecos.size()
+	if CRITTER_GROUPS.has(id):
+		var colony = critter_colony(id)
+		if colony == null or not colony.has_method("count_species"): return 0
+		return int(colony.count_species(id))
+	var n := 0
+	for fish in fishes:
+		if fish.species == id: n += 1
+	return n
+
+func release_fish(id: String, count: int) -> String:
+	_refresh_obstacles()
+	if id == "ray":
+		if tidal_tank.active: return "魟鱼需要普通缸的连续砂面"
+		if designer.burrow.visible: return "缸里已有魟鱼"
+		designer.demo_burrow()
+		if not designer.burrow.visible: return "请先在前景留出一片空砂面"
+		return ""
+	if CRITTER_GROUPS.has(id) and id != "pleco":
+		return release_critter(id, count)
+	if not stock_specs.has(id) and id != "pleco": return "未找到鱼种"
+	var tidal: bool = tidal_tank.active
+	var top := habitat.water_y - 0.14
+	var right := minf(tank_half_x - 0.20, tidal_tank.DROP_X - 0.24) if tidal else tank_half_x - 0.20
+	var points: Array[Vector3] = []
+	for i in count:
+		for attempt in 60:
+			var x := rng.randf_range(-tank_half_x + 0.20, right)
+			var z := rng.randf_range(-tank_half_z * 0.45, tank_half_z * 0.72)
+			var floor_y := habitat.sand_y(x,z)
+			var low := maxf(0.24, floor_y + 0.13)
+			if low > top: continue
+			var pos := Vector3(x, clampf(top * 0.8, low, top), z)
+			if id == "pleco": pos.y = floor_y
+			if id in ["corydoras","mandarin"]: pos.y = low
+			var clear := true
+			for p in points:
+				if p.distance_to(pos) < 0.12: clear = false
+			if not hardscape.push(pos,0.09).is_zero_approx(): clear = false
+			if clear:
+				points.append(pos)
+				break
+		if points.size() <= i: return "空间不足，请减少数量或调整造景"
+	for pos in points:
+		if id == "pleco":
+			bottom_critters.add_pleco({"x":pos.x,"z":pos.z,"yaw":rng.randf_range(-PI,PI),"scale":1.0,"rest":2.0})
+			continue
+		var spec: Dictionary = stock_specs[id]
+		var ref: Dictionary = fishes[spec.index]
+		if spec.scene:
+			_spawn_fish_one(id, spec.scene, pos, spec.length, spec.speed, spec.freq, spec.amp, ref.zone_min, ref.zone_max, spec.emit)
+			styles.apply(fishes.back().node,"fish")
+		else:
+			_spawn_procedural_fish(id, pos, spec.length, spec.speed, spec.freq, spec.amp, ref.zone_min, ref.zone_max, spec.emit)
+			FreshwaterPack.set_detailed(freshwater_nodes.back(), styles.detailed)
+		_add_ripple(pos.x, pos.z, 0.72)
+	_refresh_school_description()
+	_apply_mood(current_mood)
+	return ""
+
+# Shrimp, crabs, snails and exotic fauna choose their own sand or water positions.
+func release_critter(id: String, count: int) -> String:
+	var colony = critter_colony(id)
+	if colony == null: return "该生物暂未加入鱼缸"
+	var limit: int = CRITTER_LIMITS.get(id, 16)
+	if stock_count(id) + count > limit: return "缸内最多容纳 %d 只" % limit
+	var added := 0
+	for i in count:
+		var ok := false
+		match CRITTER_GROUPS[id]:
+			"shrimp":
+				if colony.has_method("add_shrimp"): ok = colony.add_shrimp(id, self)
+			"crab":
+				if colony.has_method("add_crab"): ok = colony.add_crab(id, self)
+			"exotic":
+				if colony.has_method("add_creature"): ok = colony.add_creature(id, self)
+			"snail":
+				if colony.has_method("add_snail"):
+					var before := stock_count(id)
+					colony.add_snail(id, {})
+					ok = stock_count(id) > before
+		if ok: added += 1
+	if added == 0: return "空间不足，请调整造景或稍后再试"
+	if colony.has_method("set_detailed"): colony.set_detailed(styles.detailed)
+	if colony.has_method("set_edit_mode"): colony.set_edit_mode(designer.active)
+	_refresh_school_description()
+	_apply_mood(current_mood)
+	return "" if added == count else "空间有限，仅放入 %d 只" % added
+
 func _open_generator() -> void:
+	focus.stop(self)
 	if designer.generator.visible:
 		return
 	is_dragging = false
@@ -1317,6 +1557,7 @@ func _on_generator_closed(result: Resource, tool: int) -> void:
 
 
 func _toggle_design_mode() -> void:
+	focus.stop(self)
 	if designer == null: return
 	var next_on: bool = not designer.active
 	if next_on:
@@ -1333,6 +1574,9 @@ func _toggle_design_mode() -> void:
 		crab_colony.set_edit_mode(next_on)
 	if bottom_critters:
 		bottom_critters.set_edit_mode(next_on)
+	if exotic_fauna:
+		exotic_fauna.set_edit_mode(next_on)
+	food_registry.set_edit_mode(next_on)
 	var is_tidal := tidal_tank != null and tidal_tank.active
 	for n in tank_hide_list:
 		if is_instance_valid(n):
@@ -1355,6 +1599,9 @@ func _toggle_filter_flow() -> void:
 
 func _apply_mood(idx: int) -> void:
 	current_mood = idx
+	var strength: float = [1.0, 0.72, 0.0][idx]
+	for mat in [sky_backdrop_mat, table_mat, shaft_mat]:
+		mat.set_shader_parameter("sunlight", strength)
 	var env := world_env.environment
 	env.volumetric_fog_density = [0.003, 0.003, 0.0][idx]
 	_update_sun()
@@ -1485,6 +1732,16 @@ func _drop_food_pellets() -> void:
 		_add_ripple(pos.x, pos.z, 1.0)
 
 func _input(event: InputEvent) -> void:
+	if focus.active and event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
+		focus.stop(self)
+		get_viewport().set_input_as_handled()
+		return
+	if is_instance_valid(showroom): return
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_I and not event.is_command_or_control_pressed():
+		if designer and not designer.active and not designer.generator.visible:
+			get_viewport().set_input_as_handled()
+			_open_showroom()
+			return
 	if designer!=null and designer.generator.library.visible: return
 	if designer != null and event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_V and not event.ctrl_pressed:
 		get_viewport().set_input_as_handled()
@@ -1508,13 +1765,56 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			_toggle_design_mode()
 
+func _orbit_camera(delta: Vector2) -> void:
+	cam_yaw -= delta.x * 0.0065
+	cam_pitch = clampf(cam_pitch - delta.y * 0.0055, -1.15, 0.45)
+	if focus.active: focus.manual_pitch(cam_pitch)
+	_update_camera_transform()
+
+func _pan_camera(delta: Vector2) -> void:
+	var height := maxf(get_viewport().get_visible_rect().size.y, 1.0)
+	var units := 2.0 * camera.position.z * tan(deg_to_rad(camera.fov * 0.5)) / height
+	cam_target += cam_pivot.basis * Vector3(-delta.x, delta.y, 0) * units
+	# Keep the orbit center inside the tank for the glass clearance calculation.
+	cam_target = cam_target.clamp(Vector3(-tank_half_x, 0, -tank_half_z),
+			Vector3(tank_half_x, tank_height, tank_half_z))
+	_update_camera_transform()
+
 func _unhandled_input(event: InputEvent) -> void:
+	if is_instance_valid(showroom): return
 	if designer != null and designer.generator.visible:
 		is_dragging = false
+		return
+	if event is InputEventPanGesture or event is InputEventMagnifyGesture:
+		if designer != null and designer.generator.library.visible:
+			return
+		if designer != null and designer.active:
+			var panel_left := get_viewport().get_visible_rect().size.x - Designer.PANEL_WIDTH
+			if event.position.x >= panel_left or event.position.y < Designer.HEADER_HEIGHT:
+				return
+		get_viewport().set_input_as_handled()
+		if is_dragging:
+			return
+		if event is InputEventMagnifyGesture:
+			if event.factor > 0.0:
+				if focus.active:
+					focus.zoom = clampf(focus.zoom * event.factor,0.45,2.8)
+					return
+				var min_distance := 1.18 if "--burrow" in OS.get_cmdline_user_args() else 1.55
+				cam_dist = clampf(cam_dist / event.factor, min_distance, 12.0)
+				_update_camera_transform()
+		elif event.shift_pressed and not focus.active:
+			_pan_camera(-event.delta)
+		else:
+			_orbit_camera(-event.delta)
 		return
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		var in_design: bool = designer != null and designer.active
+		if focus.active and mb.button_index in [MOUSE_BUTTON_WHEEL_UP,MOUSE_BUTTON_WHEEL_DOWN]:
+			if mb.pressed:
+				focus.zoom = clampf(focus.zoom * (1.12 if mb.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0/1.12),0.45,2.8)
+			return
 		if mb.button_index == MOUSE_BUTTON_LEFT:
 			if in_design:
 				is_dragging = mb.pressed
@@ -1522,6 +1822,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				if mb.pressed:
 					designer.handle_viewport_click(camera, mb.position, false, 0.05)
 			else:
+				if mb.pressed: focus.press(self,mb.position)
+				elif is_dragging: focus.release(self,mb.position)
 				is_dragging = mb.pressed
 				last_mouse = mb.position
 		elif mb.button_index == MOUSE_BUTTON_RIGHT and in_design:
@@ -1539,14 +1841,13 @@ func _unhandled_input(event: InputEvent) -> void:
 		if in_design:
 			designer.update_cursor_preview(camera, mm.position)
 		if is_dragging:
+			if not in_design and not focus.dragging(mm.position): return
 			if in_design and (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) != 0 and (mm.button_mask & MOUSE_BUTTON_MASK_RIGHT) == 0:
 				designer.handle_viewport_click(camera, mm.position, true, 0.04)
 				return
 			var delta := mm.position - last_mouse
 			last_mouse = mm.position
-			cam_yaw -= delta.x * 0.0065
-			cam_pitch = clamp(cam_pitch - delta.y * 0.0055, -1.15, 0.45)
-			_update_camera_transform()
+			_orbit_camera(delta)
 	elif event is InputEventKey and event.pressed and not event.echo:
 		var kc := (event as InputEventKey).keycode
 		if kc == KEY_1: _apply_mood(0)
@@ -1555,9 +1856,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif kc == KEY_SPACE: _drop_food_pellets()
 		elif kc == KEY_F: _toggle_filter_flow()
 		elif kc == KEY_R:
+			focus.stop(self)
 			cam_yaw = -0.34; cam_pitch = -0.155; cam_dist = 5.95; cam_target = Vector3(0.20, 0.52, -0.10)
 			_update_camera_transform()
-		elif kc == KEY_H and not designer.active:
+		elif kc == KEY_H and not designer.active and not focus.active:
 			hud_root.visible = not hud_root.visible
 
 func _init_ripples() -> void:
@@ -1567,11 +1869,21 @@ func _init_ripples() -> void:
 	# Seed 2 gentle initial ripples so frame 1 already feels alive!
 	_add_ripple(-0.32, 0.08, 0.72)
 	_add_ripple(0.48, -0.14, 0.65)
+	_upload_ripples()
+
+# Compute wave radius and decay once per ring for the water and desk.
+var _wave_data := PackedVector4Array()
+
+func _upload_ripples() -> void:
+	_wave_data.resize(surface_ripples.size())
+	for i in surface_ripples.size():
+		var r := surface_ripples[i]
+		_wave_data[i] = Vector4(r.x, r.y, r.z * 0.78, r.w * exp(-r.z * 1.35) if r.w > 0.001 else 0.0)
 	if water_mat:
-		water_mat.set_shader_parameter("fish_ripples", surface_ripples)
-		table_mat.set_shader_parameter("fish_ripples", surface_ripples)
+		water_mat.set_shader_parameter("fish_ripples", _wave_data)
+		table_mat.set_shader_parameter("fish_ripples", _wave_data)
 	if tidal_tank and tidal_tank.water_mat:
-		tidal_tank.water_mat.set_shader_parameter("fish_ripples", surface_ripples)
+		tidal_tank.water_mat.set_shader_parameter("fish_ripples", _wave_data)
 
 func _add_ripple(lx: float, lz: float, amp: float) -> void:
 	if surface_ripples.size() < 8:
@@ -1597,11 +1909,7 @@ func _update_ripples(dt: float) -> void:
 			if fp.y > wy - 0.24 and rng.randf() < 0.48:
 				_add_ripple(fp.x, fp.z, rng.randf_range(0.45, 0.78))
 				break
-	if water_mat:
-		water_mat.set_shader_parameter("fish_ripples", surface_ripples)
-		table_mat.set_shader_parameter("fish_ripples", surface_ripples)
-	if tidal_tank and tidal_tank.water_mat:
-		tidal_tank.water_mat.set_shader_parameter("fish_ripples", surface_ripples)
+	_upload_ripples()
 
 func get_water_current(pos: Vector3) -> Vector3:
 	if filter_sys:
@@ -1625,50 +1933,42 @@ func _reset_jet_bubble(b: Dictionary, pre_age: float = 0.0) -> void:
 	b["life"] = rng.randf_range(1.6, 2.9)
 
 func _update_sun() -> void:
-	var strength: float = [1.0, 0.72, 0.0][current_mood]
-	var altitude: float = [0.73, 0.49, 0.80][current_mood]
+	const ALTITUDES := [0.73, 0.49, 0.80]
+	var altitude: float = ALTITUDES[current_mood]
 	var direction := Vector3(1.14 + 0.12 * sin(school_time * 0.045), altitude, -1.0).normalized()
 	sun_light.look_at(sun_light.global_position - direction, Vector3.UP)
 	for mat in [sky_backdrop_mat, table_mat, shaft_mat]:
 		mat.set_shader_parameter("to_sun", direction)
-		mat.set_shader_parameter("sunlight", strength)
 
 func _process(delta: float) -> void:
 	var dt := minf(delta, 0.05)
 	school_time += dt
 	_update_sun()
 
-	# Graceful sweeping Figure-8 laminar ribbon waypoint for the 14 Neon Tetras!
-	school_anchor = Vector3(
-		sin(school_time * 0.34) * 0.96,
-		0.72 + sin(school_time * 0.68) * 0.16,
-		sin(school_time * 0.68) * 0.28
-	)
-
-	# Sunlit upper-mid social anchor for the 8 Fancy Guppies (drifting near outflow & lamp pools!)
-	guppy_anchor = Vector3(
-		-0.08 + sin(school_time * 0.22 + 1.1) * 0.82,
-		0.98 + cos(school_time * 0.41) * 0.11,
-		cos(school_time * 0.27) * 0.32
-	)
-
-	var zone_scale:=Vector3(tank_half_x/DEFAULT_HALF.x,1.,tank_half_z/DEFAULT_HALF.y)
-	school_anchor*=zone_scale
-	guppy_anchor*=zone_scale
+	var zone_scale := Vector3(tank_half_x/DEFAULT_HALF.x,water_level/1.32,tank_half_z/DEFAULT_HALF.y)
+	school_anchor = midwater_route.advance(dt, rng, false) * zone_scale
+	guppy_anchor = upper_route.advance(dt, rng, true) * zone_scale
 	_update_pellets(dt)
+	food_registry.step(dt)
 	if filter_sys:
 		var is_tidal := tidal_tank != null and tidal_tank.active
 		var wy: float = tidal_tank.water_y if is_tidal else water_level
 		filter_sys.update_layout(tank_half_x, tank_half_z, wy, is_tidal, dt)
-		_sync_filter_params()
+		# Static filters already sync on resize, mode and flow changes.
+		if is_tidal or filter_sys.mode == FilterSystem.Mode.TIDAL_PUMP or synced_flow_materials != caustics_mats.size():
+			_sync_filter_params()
 	_update_bubbles(dt)
-	_update_fish(dt)
+	# Fish are hidden while editing. Rebuild once when the edited scene resumes.
+	if not designer.active: _update_fish(dt)
 	if shrimp_colony:
 		shrimp_colony.step(self, dt)
 	if crab_colony:
 		crab_colony.step(self, dt)
 	if bottom_critters:
 		bottom_critters.step(self, dt)
+	if exotic_fauna:
+		exotic_fauna.step(self, dt)
+	if focus.active: focus.step(self,dt)
 	_update_ripples(dt)
 	if tidal_tank and tidal_tank.active:
 		_refresh_tide_buttons()
@@ -1723,6 +2023,7 @@ func _update_bubbles(dt: float) -> void:
 
 	# 2. Delicate misty micro-bubble jet dispersing organically from the flared Lily-Pipe mouth!
 	var flow_mult: float = 1.0 if filter_flow_enabled else 0.22
+	var drag := clampf(dt * 1.95, 0.0, 1.0)
 	for i in range(jet_bubbles.size()):
 		var jb := jet_bubbles[i]
 		var jage: float = float(jb["age"]) + dt * (0.55 + 0.45 * flow_mult)
@@ -1731,7 +2032,6 @@ func _update_bubbles(dt: float) -> void:
 		var jvel: Vector3 = jb["vel"]
 		var jph: float = float(jb["phase"])
 		var jr: float = float(jb["radius"])
-		var drag: float = clampf(dt * 1.95, 0.0, 1.0)
 		var target_vel := Vector3(0.07 * flow_mult, 0.12, sin(school_time * 3.1 + jph) * 0.045)
 		jvel = jvel.lerp(target_vel, drag)
 		jpos += jvel * dt * (0.38 + 0.62 * flow_mult)
@@ -1749,7 +2049,42 @@ func _update_bubbles(dt: float) -> void:
 		if jage >= jlife or jpos.y >= surface_y - 0.012 or jpos.x >= tank_half_x - 0.06:
 			_reset_jet_bubble(jb, 0.0)
 
+# Shared world-space snapshot. Hidden presets and editor ghosts have no
+# collision footprint. Replacements are ordinary placed meshes.
+func bottom_target_clear(point: Vector2, clearance: float) -> bool:
+	return habitat.bottom_clear(point,clearance)
+
+func place_food(pos_xz: Vector2, food_type := "algae_wafer", portions := 3, ttl := -1.0) -> int:
+	return food_registry.place_food(self, pos_xz, food_type, portions, ttl)
+
+func remove_food(food_id: int) -> bool:
+	return food_registry.remove_food(food_id)
+
+func clear_food() -> void:
+	food_registry.clear_all()
+
+
+func _refresh_obstacles() -> void:
+	hardscape.begin()
+	var local := global_transform.affine_inverse()
+	if designer:
+		for item in designer.preset_items:
+			var tool: int = item.get_meta("tool",0)
+			if tool in [1,2]: hardscape.add(item,local,tool==1,item.get_instance_id())
+		for item in designer.placed_nodes:
+			if not is_instance_valid(item): continue
+			var kind: String = item.get_meta("model_kind","")
+			if kind in ["stone","wood"]: hardscape.add(item,local,kind=="stone",item.get_instance_id())
+	if tidal_tank and tidal_tank.active:
+		for rock in tidal_tank.rock_nodes: hardscape.add(rock,local,true,rock.get_instance_id())
+	var pipe := AABB()
+	if filter_sys and filter_sys.mode == FilterSystem.Mode.LILY_PIPE:
+		pipe = AABB(pipe_position,Vector3.ZERO).grow(0.10)
+	hardscape.rebuild(obstacles,pipe)
+
+
 func _update_fish(dt: float) -> void:
+	_refresh_obstacles()
 	fish_ai.step(self, dt)
 
 func _step_verify_screenshots(dt: float) -> void:

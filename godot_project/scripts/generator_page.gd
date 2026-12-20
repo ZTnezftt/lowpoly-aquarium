@@ -497,7 +497,34 @@ func _reset_view() -> void:
 	rotate.button_pressed = false
 	_fit()
 
+func _zoom_at(point: Vector2, factor: float) -> void:
+	if factor <= 0.0:
+		return
+	var before := camera.project_position(point, camera.position.z)
+	zoom = clampf(zoom * factor, 0.06, 8.0)
+	_fit()
+	orbit.position += before - camera.project_position(point, camera.position.z)
+
+func _pan_view(delta: Vector2) -> void:
+	orbit.position += camera.global_basis * Vector3(-delta.x, delta.y, 0) * camera.size / maxf(stage.size.y, 1.0)
+
+func _rotate_view(delta: Vector2) -> void:
+	orbit.rotation.y -= delta.x * 0.009
+	orbit.rotation.x = clampf(orbit.rotation.x - delta.y * 0.007, -1.48, -0.06)
+
 func _orbit_input(event: InputEvent) -> void:
+	if event is InputEventPanGesture or event is InputEventMagnifyGesture:
+		stage.accept_event()
+		if library.visible or moving or dragging or panning:
+			return
+		rotate.button_pressed = false
+		if event is InputEventMagnifyGesture:
+			_zoom_at(event.position, event.factor)
+		elif event.shift_pressed:
+			_pan_view(-event.delta)
+		else:
+			_rotate_view(-event.delta)
+		return
 	if event is InputEventMouseButton and (event.button_index==MOUSE_BUTTON_MIDDLE or (event.button_index==MOUSE_BUTTON_LEFT and (event.shift_pressed or panning))):
 		panning=event.pressed
 		moving=false
@@ -506,7 +533,7 @@ func _orbit_input(event: InputEvent) -> void:
 		stage.accept_event()
 		return
 	if panning and event is InputEventMouseMotion:
-		orbit.position+=camera.global_basis*Vector3(-event.relative.x,event.relative.y,0)*camera.size/maxf(stage.size.y,1.)
+		_pan_view(event.relative)
 		stage.accept_event()
 		return
 	if _editing_wood() and _edit_path(event):
@@ -517,13 +544,9 @@ func _orbit_input(event: InputEvent) -> void:
 			dragging = event.pressed
 			rotate.button_pressed = false
 		elif event.pressed and event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
-			var before := camera.project_position(event.position,camera.position.z)
-			zoom = clampf(zoom * (1.13 if event.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0/1.13), .06, 8.)
-			_fit()
-			orbit.position+=before-camera.project_position(event.position,camera.position.z)
+			_zoom_at(event.position, 1.13 if event.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0/1.13)
 	elif event is InputEventMouseMotion and dragging:
-		orbit.rotation.y -= event.relative.x * 0.009
-		orbit.rotation.x = clampf(orbit.rotation.x - event.relative.y * 0.007, -1.48, -0.06)
+		_rotate_view(event.relative)
 	stage.accept_event()
 
 func _process(delta: float) -> void:

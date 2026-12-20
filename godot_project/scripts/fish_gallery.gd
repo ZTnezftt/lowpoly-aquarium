@@ -7,6 +7,8 @@ var models: Array[Node3D] = []
 var camera := Camera3D.new()
 var selected := -1
 var angle := 0.0
+var tilt := 0.0
+var zoom := 1.0
 var labels: Array[Label] = []
 var v_down := false
 var hint: Label
@@ -54,6 +56,7 @@ func build() -> void:
 	camera.projection = Camera3D.PROJECTION_ORTHOGONAL
 	camera.position.z = 4
 	root.add_child(camera)
+	root.add_child(GalleryControls.new())
 	for side in [-1,1]:
 		var light := DirectionalLight3D.new()
 		light.rotation_degrees = Vector3(-36,side*50,0)
@@ -68,6 +71,9 @@ func build() -> void:
 		studio._setup_fish_materials(fish,6.,.065,.6,.045)
 		register(fish,CLASSICS[id],"fish")
 	for item in preload("res://scripts/aquascape_designer.gd").PLANT_ASSETS:
+		# The five gallery pages use file-backed plants, followed by stone and wood.
+		if not item.has("path"):
+			continue
 		var plant := (load(item.path) as PackedScene).instantiate() as Node3D
 		studio._apply_caustics_recursive(plant,item.sway,.68)
 		register(plant,item.name.get_slice(" ",0),"plant")
@@ -110,9 +116,38 @@ func caption(txt: String, pixels: int) -> Label:
 	label.reset_size()
 	return label
 
+func _reset_view() -> void:
+	angle = 0.0
+	tilt = 0.0
+	zoom = 1.0
+	camera.position = Vector3(0, 0, 4)
+
+class GalleryControls extends Node:
+	func _unhandled_input(event: InputEvent) -> void:
+		if event is InputEventPanGesture or event is InputEventMagnifyGesture:
+			get_tree()._gallery_gesture(event)
+
+func _gallery_gesture(event: InputEvent) -> void:
+	if models.is_empty():
+		return
+	if event is InputEventMagnifyGesture and event.factor > 0:
+		zoom = clampf(zoom * event.factor, 0.6, 4.0)
+	elif event is InputEventPanGesture:
+		if event.shift_pressed:
+			var units := camera.size / maxf(root.size.y, 1.0)
+			camera.position.x = clampf(camera.position.x + event.delta.x * units, -1.5, 1.5)
+			camera.position.y = clampf(camera.position.y - event.delta.y * units, -0.8, 0.8)
+		else:
+			angle -= event.delta.x * 0.006
+			tilt = clampf(tilt + event.delta.y * 0.006, -1.4, 1.4)
+	else:
+		return
+	layout()
+
 func layout() -> void:
 	var size := Vector2(root.size)
 	camera.size = maxf(2.82,4.32*size.y/size.x) if selected < 0 else maxf(1.62,1.65*size.y/size.x)
+	camera.size /= zoom
 	for index in range(models.size()):
 		var fish := models[index]
 		var i := index%5
@@ -123,7 +158,7 @@ func layout() -> void:
 		fish.visible = selected < 0 or selected == i
 		var pos := Vector3((i%3-1)*1.41,.69,0) if i<3 else Vector3((i-3.5)*1.5,-.54,0)
 		fish.position = pos if selected<0 else Vector3(0,.04,0)
-		fish.rotation.y = (PI*.5 if page<3 else .38) + angle
+		fish.rotation = Vector3(tilt, (PI*.5 if page<3 else .38) + angle, 0)
 		labels[index].visible = fish.visible
 		var loc := camera.unproject_position(fish.position)
 		labels[index].position = loc + Vector2(-labels[index].size.x*.5,size.y*(.178 if selected<0 else .32))
@@ -139,18 +174,18 @@ func _process(_delta: float) -> bool:
 	if step != 0 and not arrow_down:
 		page = posmod(page+step,5)
 		selected = -1
-		angle = 0
+		_reset_view()
 		refresh_style()
 		layout()
 	arrow_down = step != 0
 	for i in range(5):
 		if Input.is_key_pressed(KEY_1+i) and selected != i:
 			selected = i
-			angle = 0
+			_reset_view()
 			layout()
 	if Input.is_key_pressed(KEY_SPACE):
 		selected = -1
-		angle = 0
+		_reset_view()
 		layout()
 	if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
 		angle += Input.get_last_mouse_velocity().x * _delta * .006
