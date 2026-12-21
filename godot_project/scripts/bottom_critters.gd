@@ -139,6 +139,7 @@ class SnailAgent:
 	var directed_aligning: bool = false
 	var directed_goal: Vector3 = Vector3.ZERO
 	var directed_crossed: bool = false
+	var forage: Dictionary = {}
 
 class PlecoAgent:
 	var glass := GlassTrip.new()
@@ -161,6 +162,7 @@ class PlecoAgent:
 	var flare_phase: float = 0.0
 	var hover_y: float = 0.0
 	var smooth_up: Vector3 = Vector3.UP
+	var forage: Dictionary = {}
 
 var _world: Node3D = null
 var _shader_caustics: Shader = null
@@ -189,7 +191,7 @@ var _material_water_y: float = NAN
 # Public API (Colony Lifecycle + Showroom & Release)
 # =============================================================================
 
-func setup(world: Node3D, shader_caustics: Shader, detailed: bool = true) -> void:
+func setup(world: Node3D, shader_caustics: Shader, detailed: bool = true, spawn_default: bool = true) -> void:
 	_material_water_y = NAN
 	_world = world
 	_shader_caustics = shader_caustics
@@ -199,10 +201,23 @@ func setup(world: Node3D, shader_caustics: Shader, detailed: bool = true) -> voi
 	_clear_existing()
 	_build_materials()
 	_ensure_meshes(_detailed)
-	_spawn_snails()
-	_spawn_plecos()
+	if spawn_default:
+		spawn_defaults()
 	_initialized = true
 	set_edit_mode(_edit_mode)
+
+
+func spawn_defaults() -> void:
+	_spawn_snails()
+	_spawn_plecos()
+
+
+func clear_all() -> void:
+	for child: Node in get_children():
+		child.queue_free()
+	_snails.clear()
+	_plecos.clear()
+	_initialized = true
 
 
 func set_detailed(value: bool) -> void:
@@ -244,6 +259,32 @@ func count_species(id: String) -> int:
 		if s.kind == id:
 			n += 1
 	return n
+
+
+func remove_species(id: String, count: int) -> int:
+	if count <= 0:
+		return 0
+	var removed: int = 0
+	if id == "pleco":
+		for i: int in range(_plecos.size() - 1, -1, -1):
+			var p: PlecoAgent = _plecos[i]
+			if is_instance_valid(p.root):
+				p.root.queue_free()
+			_plecos.remove_at(i)
+			removed += 1
+			if removed >= count:
+				break
+		return removed
+	for i: int in range(_snails.size() - 1, -1, -1):
+		var s: SnailAgent = _snails[i]
+		if s.kind == id:
+			if is_instance_valid(s.root):
+				s.root.queue_free()
+			_snails.remove_at(i)
+			removed += 1
+			if removed >= count:
+				break
+	return removed
 
 
 func add_snail(kind: String, cfg: Dictionary = {}) -> bool:
@@ -442,6 +483,15 @@ func clear_foraging() -> void:
 		s.directed_wp_idx = 0
 		s.directed_aligning = false
 		s.shelf_arc.active = false
+		if s.forage.is_empty():
+			s.forage = ForageBrain.make_state(0)
+		else:
+			ForageBrain.reset_for_tank_switch(s.forage)
+	for p: PlecoAgent in _plecos:
+		if p.forage.is_empty():
+			p.forage = ForageBrain.make_state(0)
+		else:
+			ForageBrain.reset_for_tank_switch(p.forage)
 
 
 func command_snail_route(s: SnailAgent, goal: Vector3) -> Dictionary:
@@ -730,6 +780,7 @@ func _spawn_snails() -> void:
 func _spawn_single_snail(spec: Dictionary, idx: int) -> void:
 	var s := SnailAgent.new()
 	s.kind = str(spec["kind"])
+	s.forage = ForageBrain.make_state(idx)
 	s.glass.wait = 0.5 if idx == 1 else (42.0 if idx == 0 else _rng.randf_range(12.0, 52.0))
 	s.scale_factor = float(spec["scale"])
 	s.prefer_shallow = bool(spec["shallow"])
@@ -817,6 +868,7 @@ func add_pleco(spec: Dictionary) -> void:
 	if _mat_pleco_armor == null:
 		_build_materials()
 	var p := PlecoAgent.new()
+	p.forage = ForageBrain.make_state(_plecos.size())
 	p.scale_factor = float(spec.get("scale", 1.0))
 	p.yaw = float(spec.get("yaw", 0.0))
 	p.state = "rest"
@@ -1184,6 +1236,10 @@ func _step_snail(s: SnailAgent, dt: float, is_tidal: bool, water_y: float, half_
 		s.directed_active = false
 		s.directed_route = {}
 		s.shelf_arc.active = false
+		if s.forage.is_empty():
+			s.forage = ForageBrain.make_state(0)
+		else:
+			ForageBrain.reset_for_tank_switch(s.forage)
 		s.smooth_up = _world.habitat.sand_normal(s.pos.x,s.pos.z)
 	if s.directed_active and _step_directed_snail(s, dt, water_y):
 		_animate_snail(s)
@@ -1193,9 +1249,14 @@ func _step_snail(s: SnailAgent, dt: float, is_tidal: bool, water_y: float, half_
 		var ebbing: bool = _world.habitat.ebbing
 		if s.exposed or ebbing: s.retreating = true
 		if s.retreating:
+			if not s.forage.is_empty():
+				ForageBrain.clear_goal(s.forage, "retreat")
 			_retreat_snail(s,dt,water_y)
 			_animate_snail(s)
 			return
+	if not s.glass.active and not s.exposed and _step_forage_snail(s, dt, is_tidal, water_y):
+		_animate_snail(s)
+		return
 	if (s.glass.active or not s.exposed) and s.kind != "assassin_snail" and _step_glass(s,dt,is_tidal,water_y,half_x,half_z):
 		_animate_snail(s)
 		return
@@ -1240,6 +1301,144 @@ func _step_snail(s: SnailAgent, dt: float, is_tidal: bool, water_y: float, half_
 	_animate_snail(s)
 
 
+func _step_forage_snail(s: SnailAgent, dt: float, is_tidal: bool, water_y: float) -> bool:
+	if s.forage.is_empty():
+		s.forage = ForageBrain.make_state(0)
+	var env: Habitat = _world.habitat
+	var cap: Dictionary = Species.get_critter_profile(s.kind)
+	var on_wall: bool = s.shelf_arc.active
+	var desc_to_deep: bool = on_wall and s.shelf_arc.direction < 0
+	var safety: Dictionary = ForageBrain.check_safety(env, s.pos, cap, on_wall, desc_to_deep)
+	if bool(safety.get("danger", false)):
+		if int(s.forage.get("goal_kind", ForageBrain.GoalKind.NONE)) == ForageBrain.GoalKind.FORAGE:
+			ForageBrain.clear_goal(s.forage, String(safety.get("reason", "retreat")))
+		if s.shelf_arc.active and s.shelf_arc.direction > 0:
+			s.shelf_arc.reverse_to_deep()
+			return _step_forage_snail_arc(s, env, dt, water_y, true)
+		if not s.shelf_arc.active and env.zone_of_x(s.pos.x) == "shallow":
+			s.prefer_shallow = true
+			s.retreating = true
+			return false
+		return false
+
+	var dec: Dictionary = ForageBrain.evaluate_forage(_world, s.forage, s.pos, cap, dt, s.shelf_arc.active)
+	var act: String = String(dec.get("action", "IDLE"))
+	if act == "ABORT_SETTLE":
+		if s.shelf_arc.active:
+			return _step_forage_snail_arc(s, env, dt, water_y, false)
+		return false
+	if act == "ATE" or act == "EAT_WAIT":
+		s.is_paused = true
+		s.speed = move_toward(s.speed, 0.0, s.base_speed * dt * 3.0)
+		s.turn_rate = 0.0
+		var fpos: Vector3 = dec.get("food_pos", s.pos)
+		var d2 := Vector2(fpos.x - s.pos.x, fpos.z - s.pos.z)
+		if d2.length_squared() > 0.0001:
+			s.target_yaw = atan2(d2.x, d2.y)
+			s.yaw = rotate_toward(s.yaw, s.target_yaw, dt * 0.44)
+		s.pos.y = env.sand_y(s.pos.x, s.pos.z)
+		s.smooth_up = s.smooth_up.slerp(env.sand_normal(s.pos.x, s.pos.z), 1.0 - exp(-dt * 6.0)).normalized()
+		_apply_surface_transform(s.root, s.pos, s.yaw, s.smooth_up, s.scale_factor)
+		return true
+	if act != "FOLLOW_ROUTE":
+		return false
+
+	if s.shelf_arc.active:
+		return _step_forage_snail_arc(s, env, dt, water_y, false)
+
+	var seg: Dictionary = ForageBrain.current_segment(s.forage)
+	if seg.is_empty():
+		return false
+	var pace: float = s.base_speed * 0.95
+	s.is_paused = false
+	s.turn_rate = 0.0
+	s.tuck_amount = move_toward(s.tuck_amount, 0.35 if s.pos.y > water_y - 0.015 else 0.0, dt * 0.65)
+	var kind: String = String(seg.get("kind", ""))
+	if kind == "FLOOR":
+		var pts: PackedVector2Array = seg.get("points", PackedVector2Array())
+		var wp_idx: int = int(s.forage.get("wp_idx", 0))
+		var here := Vector2(s.pos.x, s.pos.z)
+		while wp_idx < pts.size() - 1 and here.distance_to(pts[wp_idx]) < 0.045:
+			wp_idx += 1
+		s.forage["wp_idx"] = wp_idx
+		if pts.is_empty() or (wp_idx >= pts.size() - 1 and here.distance_to(pts[pts.size() - 1]) < 0.03):
+			ForageBrain.advance_segment(s.forage)
+			return true
+		var wp: Vector2 = pts[wp_idx]
+		var delta := wp - here
+		s.target_yaw = atan2(delta.x, delta.y)
+		s.yaw = rotate_toward(s.yaw, s.target_yaw, dt * 0.44)
+		var align := maxf(0.0, cos(angle_difference(s.yaw, s.target_yaw)))
+		s.speed = move_toward(s.speed, pace * align, s.base_speed * dt * 1.8)
+		var step_len := minf(delta.length(), s.speed * align * dt)
+		var offset := Vector3(delta.x, 0.0, delta.y).normalized() * step_len if delta.length() > 0.0001 else Vector3.ZERO
+		var next: Vector3 = _world.hardscape.slide(dt, s.pos, offset, 0.05, true)
+		if is_tidal:
+			if String(seg.get("zone", "")) == "shallow":
+				next.x = maxf(TIDAL_DROP_X + 0.02, next.x)
+			elif String(seg.get("zone", "")) == "deep":
+				next.x = minf(TIDAL_DROP_X - 0.06, next.x)
+		next.y = env.sand_y(next.x, next.z)
+		s.pos = next
+		s.smooth_up = s.smooth_up.slerp(env.sand_normal(next.x, next.z), 1.0 - exp(-dt * 6.0)).normalized()
+		_apply_surface_transform(s.root, s.pos, s.yaw, s.smooth_up, s.scale_factor)
+		return true
+	if kind == "CLIMB_UP" or kind == "CLIMB_DOWN":
+		var going_up := (kind == "CLIMB_UP")
+		var gz: float = float(seg["z"])
+		var deep_x: float = float(seg["deep_x"])
+		var shallow_x: float = float(seg["shallow_x"])
+		var entry_pt := Vector2(deep_x if going_up else shallow_x, gz)
+		var here := Vector2(s.pos.x, s.pos.z)
+		var to_entry := entry_pt - here
+		if to_entry.length() > 0.0008:
+			s.target_yaw = atan2(to_entry.x, to_entry.y)
+			s.yaw = rotate_toward(s.yaw, s.target_yaw, dt * 0.44)
+			var align := maxf(0.0, cos(angle_difference(s.yaw, s.target_yaw)))
+			var step_len := minf(to_entry.length(), pace * align * dt)
+			var next_xz := here + to_entry.normalized() * step_len
+			s.pos = Vector3(next_xz.x, env.sand_y(next_xz.x, next_xz.y), next_xz.y)
+			s.smooth_up = s.smooth_up.slerp(env.sand_normal(s.pos.x, s.pos.z), 1.0 - exp(-dt * 6.0)).normalized()
+			_apply_surface_transform(s.root, s.pos, s.yaw, s.smooth_up, s.scale_factor)
+			return true
+		var want_yaw := PI * 0.5 if going_up else -PI * 0.5
+		s.target_yaw = want_yaw
+		s.yaw = rotate_toward(s.yaw, want_yaw, dt * 0.44)
+		s.speed = 0.0
+		_apply_surface_transform(s.root, s.pos, s.yaw, s.smooth_up, s.scale_factor)
+		if absf(angle_difference(s.yaw, want_yaw)) < 0.015:
+			s.pos = Vector3(entry_pt.x, env.deep_sand_y(entry_pt.x, entry_pt.y) if going_up else env.shallow_sand_y(entry_pt.x, entry_pt.y), entry_pt.y)
+			s.shelf_arc.begin(
+				env, gz, going_up,
+				0.055 * s.scale_factor,
+				absf(TIDAL_DROP_X - deep_x),
+				absf(shallow_x - TIDAL_DROP_X),
+				0.0, 1.0
+			)
+		return true
+	return false
+
+
+func _step_forage_snail_arc(s: SnailAgent, env: Habitat, dt: float, water_y: float, retreat_done: bool) -> bool:
+	var pace: float = s.base_speed * 0.95
+	s.tuck_amount = move_toward(s.tuck_amount, 0.35 if s.pos.y > water_y - 0.015 else 0.0, dt * 0.65)
+	var res := s.shelf_arc.step_crawler(env, pace, dt, 0.44)
+	s.pos = res.pos
+	s.smooth_up = res.up
+	s.speed = float(res.speed)
+	s.yaw = float(res.yaw)
+	s.target_yaw = s.yaw
+	s.root.transform = Transform3D((res.basis as Basis).scaled(Vector3.ONE * s.scale_factor), s.pos)
+	if bool(res.finished):
+		s.prefer_shallow = bool(res.arrived_shallow)
+		s.forage["crossed_shelf"] = true
+		if retreat_done:
+			ForageBrain.clear_goal(s.forage, "retreat_done")
+		else:
+			ForageBrain.advance_segment(s.forage)
+	return true
+
+
 func _animate_snail(s: SnailAgent) -> void:
 	var ext: float = 1.0 - s.tuck_amount * 0.78
 	var activity := 1.0 - s.tuck_amount
@@ -1275,6 +1474,8 @@ func _step_pleco(p: PlecoAgent, dt: float, is_tidal: bool, water_y: float, half_
 			shallow_ebbing = true
 
 	if shallow_ebbing and p.state != "retreat":
+		if not p.forage.is_empty():
+			ForageBrain.clear_goal(p.forage, "retreat")
 		p.state = "retreat"
 		p.target_pos = Vector3(
 			_rng.randf_range(-margin_x + 0.14, TIDAL_DROP_X - 0.34),
@@ -1282,6 +1483,38 @@ func _step_pleco(p: PlecoAgent, dt: float, is_tidal: bool, water_y: float, half_
 			_rng.randf_range(-margin_z + 0.14, margin_z - 0.14)
 		)
 		p.dart_speed = 0.34
+
+	var foraging_pleco := false
+	if p.state != "retreat":
+		if p.forage.is_empty():
+			p.forage = ForageBrain.make_state(0)
+		var pcap: Dictionary = Species.get_critter_profile("pleco")
+		var pdec: Dictionary = ForageBrain.evaluate_forage(_world, p.forage, p.pos, pcap, dt, false)
+		var pact: String = String(pdec.get("action", "IDLE"))
+		if pact == "FOLLOW_ROUTE":
+			foraging_pleco = true
+			var pseg: Dictionary = ForageBrain.current_segment(p.forage)
+			var pts: PackedVector2Array = pseg.get("points", PackedVector2Array()) if not pseg.is_empty() else PackedVector2Array()
+			var tgt_pt: Vector3 = pdec.get("food_pos", p.pos)
+			if not pts.is_empty():
+				var wpi: int = int(p.forage.get("wp_idx", 0))
+				var here_p := Vector2(p.pos.x, p.pos.z)
+				while wpi < pts.size() - 1 and here_p.distance_to(pts[wpi]) < 0.08:
+					wpi += 1
+				p.forage["wp_idx"] = wpi
+				var wp2: Vector2 = pts[wpi]
+				tgt_pt = Vector3(wp2.x, _world.habitat.sand_y(wp2.x, wp2.y), wp2.y)
+				if wpi >= pts.size() - 1 and here_p.distance_to(wp2) < 0.06:
+					ForageBrain.advance_segment(p.forage)
+			p.state = "dart"
+			p.dart_speed = float(pcap.get("crawl_speed", 0.22))
+			p.state_timer = 1.0
+			p.target_pos = tgt_pt
+		elif pact == "ATE" or pact == "EAT_WAIT":
+			foraging_pleco = true
+			p.state = "rest"
+			p.state_timer = 1.2
+			p.target_pos = pdec.get("food_pos", p.pos)
 
 	if p.state == "rest":
 		p.pos = _world.hardscape.slide(dt,p.pos,Vector3.ZERO,0.085,true)
@@ -1292,7 +1525,7 @@ func _step_pleco(p: PlecoAgent, dt: float, is_tidal: bool, water_y: float, half_
 		p.hover_y = lerpf(p.hover_y, 0.0, clampf(dt * 4.5, 0.0, 1.0))
 		p.swim_phase += dt * 1.6
 
-		if p.state_timer <= 0.0:
+		if not foraging_pleco and p.state_timer <= 0.0:
 			p.state = "dart"
 			p.dart_speed = _rng.randf_range(0.22, 0.34)
 			p.state_timer = _rng.randf_range(0.75, 1.65)

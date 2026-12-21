@@ -8,6 +8,7 @@ var node: MeshInstance3D
 var depth := 0.30
 var bank := 0.75
 var progress := 1.0
+var y_offset := 0.0
 var radii := PackedFloat32Array()
 var height: float
 var radius := 0.0
@@ -15,17 +16,22 @@ var center: Vector2
 var seat_y := 0.0
 var ground_y := 0.0
 
-func _init(mesh: ArrayMesh, yaw: float) -> void:
-	height = mesh.get_aabb().size.y
-	# Slice the actual rotated triangles through the lower third of the stone.
+func _init(mesh: ArrayMesh, yaw: float, scale_vec: Vector3 = Vector3.ONE) -> void:
+	rebuild_profile(mesh, yaw, scale_vec)
+
+func rebuild_profile(mesh: ArrayMesh, yaw: float, scale_vec: Vector3 = Vector3.ONE) -> void:
+	radii.clear()
+	radius = 0.0
+	height = mesh.get_aabb().size.y * absf(scale_vec.y)
+	# Slice the actual rotated & scaled triangles through the lower third of the stone.
 	var vertices: PackedVector3Array = mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]
 	var cut := height * 0.34
 	var segments := PackedVector2Array()
 	var rotation := Basis(Vector3.UP, yaw)
 	for i in range(0, vertices.size(), 3):
 		for j in range(3):
-			var a := vertices[i+j]
-			var b := vertices[i+(j+1)%3]
+			var a := vertices[i+j] * scale_vec
+			var b := vertices[i+(j+1)%3] * scale_vec
 			if (a.y < cut) != (b.y < cut):
 				var point := rotation * a.lerp(b, (cut-a.y)/(b.y-a.y))
 				segments.append(Vector2(point.x, point.z))
@@ -65,8 +71,8 @@ func apply(field: Heightfield, base: PackedFloat32Array, out: PackedFloat32Array
 		node.position.y = 0.0
 		return
 	seat(field, Vector2(pos.x,pos.z))
-	node.position.y = lerpf(ground_y, seat_y, progress)
-	if progress <= 0.0:
+	node.position.y = lerpf(ground_y, seat_y, progress) + y_offset
+	if progress <= 0.0 or y_offset > height * 0.45:
 		return
 	var dx: float = field.sand_w / w
 	var dz: float = field.sand_d / d

@@ -76,6 +76,7 @@ var _last_flow_strength := -1.0
 var showroom: Control
 var stock_specs := {}
 var fish_mats: Array[ShaderMaterial] = []
+var _fish_mat_cache: Dictionary = {}
 var led_strip_mat: StandardMaterial3D
 var sky_backdrop_mat: ShaderMaterial
 var shaft_mat := ShaderMaterial.new()
@@ -98,11 +99,19 @@ const EXOTIC_PATH := "res://scripts/exotic_fauna_pack.gd"
 # Loaded at runtime so the tank still starts while the exotic pack is absent.
 var ExoticFaunaPack: Script = load(EXOTIC_PATH) if ResourceLoader.exists(EXOTIC_PATH) else null
 const Species = preload("res://scripts/ai/species.gd")
+const FoodCatalog = preload("res://scripts/ai/food_catalog.gd")
+const TankStorage = preload("res://scripts/tank_storage.gd")
 const CRITTER_GROUPS = Species.CRITTER_GROUPS
 const CRITTER_LIMITS = Species.CRITTER_LIMITS
 var habitat := preload("res://scripts/ai/habitat.gd").new(self)
 var nav_cache := preload("res://scripts/ai/tidal_routes.gd").new()
 var food_registry := preload("res://scripts/ai/food_registry.gd").new()
+var selected_food_type := "general_pellet"
+var food_selector: OptionButton
+var save_nav_btn: Button
+var _initial_stock: Dictionary = {}
+var _loading_save := false
+var _is_main_app := false
 var designer: Designer
 var tidal_tank: TidalTank
 var fish_ai := FishAI.new()
@@ -153,17 +162,63 @@ class SchoolRoute:
 		pos = start
 		goal = start
 
-	func advance(dt: float, random: RandomNumberGenerator, upper: bool) -> Vector3:
-		if pos.distance_to(goal) < 0.10:
-			for attempt in 6:
-				goal = Vector3(random.randf_range(-1.12,1.12),
-					random.randf_range(0.86,1.10) if upper else random.randf_range(0.52,0.90),
-					random.randf_range(-0.48,0.48))
-				if pos.distance_to(goal) > 0.52: break
-			pace = random.randf_range(0.10,0.20) if upper else random.randf_range(0.16,0.31)
+	func advance(dt: float, random: RandomNumberGenerator, upper: bool, zone_scale := Vector3.ONE, hardscape = null, habitat = null) -> Vector3:
+		var inv_scale := Vector3(1.0 / maxf(zone_scale.x, 0.01), 1.0 / maxf(zone_scale.y, 0.01), 1.0 / maxf(zone_scale.z, 0.01))
+		var goal_w := goal * zone_scale
+		var goal_blocked: bool = hardscape != null and not hardscape.point_clear(goal_w, 0.22)
+		var goal_unsafe := false
+		if habitat != null:
+			var gsy: float = habitat.sand_y(goal_w.x, goal_w.z)
+			goal_unsafe = goal_w.y < gsy + 0.18 or goal_w.y > float(habitat.water_y) - 0.14
+			if bool(habitat.tidal) and goal_w.x > float(habitat.DROP_X) - 0.25 and (float(habitat.water_y) - float(habitat.sand_y(0.45, 0.0))) < 0.26:
+				goal_unsafe = true
+		if pos.distance_to(goal) < 0.12 or goal_blocked or goal_unsafe:
+			var pos_w := pos * zone_scale
+			var best_goal := goal
+			var best_score := -INF
+			var y_lo := 0.86 if upper else 0.52
+			var y_hi := 1.10 if upper else 0.90
+			var x_lo := -1.12
+			var x_hi := 1.12
+			if habitat != null and bool(habitat.tidal) and (float(habitat.water_y) - float(habitat.sand_y(0.45, 0.0))) < 0.26:
+				x_hi = minf(x_hi, (float(habitat.DROP_X) - 0.35) * inv_scale.x)
+			for _attempt in 16:
+				var cand := Vector3(random.randf_range(minf(x_lo, x_hi), x_hi), random.randf_range(y_lo, y_hi), random.randf_range(-0.48, 0.48))
+				var cand_w := cand * zone_scale
+				if habitat != null:
+					var sy: float = habitat.sand_y(cand_w.x, cand_w.z)
+					var w_hi: float = maxf(sy + 0.20, float(habitat.water_y) - 0.15)
+					var w_lo: float = minf(w_hi, maxf(sy + 0.18, y_lo * zone_scale.y))
+					cand_w.y = clampf(cand_w.y, w_lo, w_hi)
+					cand = cand_w * inv_scale
+				var score := minf(pos.distance_to(cand), 1.4)
+				if pos.distance_to(cand) > 0.50:
+					score += 0.6
+				if hardscape != null:
+					var hp: float = hardscape.push(cand_w, 0.24).length()
+					if hp > 0.0:
+						score -= hp * 16.0
+					elif hardscape.segment_clear(pos_w, cand_w, 0.16, 0.14):
+						score += 1.2
+				if score > best_score:
+					best_score = score
+					best_goal = cand
+			goal = best_goal
+			pace = random.randf_range(0.10, 0.20) if upper else random.randf_range(0.16, 0.31)
 		var delta := goal - pos
-		velocity = velocity.lerp(delta.limit_length(pace),1.0-exp(-2.5*dt))
-		pos += velocity*dt
+		velocity = velocity.lerp(delta.limit_length(pace), 1.0 - exp(-2.5 * dt))
+		pos += velocity * dt
+		if hardscape != null:
+			var push_w: Vector3 = hardscape.push(pos * zone_scale, 0.20)
+			if not push_w.is_zero_approx():
+				pos += (push_w * minf(1.0, dt * 6.0)) * inv_scale
+		if habitat != null:
+			var pw := pos * zone_scale
+			var psy: float = habitat.sand_y(pw.x, pw.z)
+			var w_max: float = float(habitat.water_y) - 0.14
+			var w_min: float = minf(w_max, psy + 0.16)
+			pw.y = clampf(pw.y, w_min, w_max)
+			pos.y = pw.y * inv_scale.y
 		return pos
 
 var midwater_route := SchoolRoute.new(school_anchor)
@@ -242,12 +297,15 @@ func _ready() -> void:
 	shader_lily_pipe = load("res://shaders/lily_pipe_glass.gdshader")
 	shader_bubble = load("res://shaders/bubble_optical.gdshader")
 
+	_is_main_app = (get_tree().current_scene == self)
 	_build_environment_and_lights()
 	_build_studio_room()
 	_load_aquascape_models()
 	_build_water_glass_and_rays()
 	_build_bubbles()
-	_spawn_all_fish()
+	_register_stock_specs()
+	if not _is_main_app:
+		_spawn_all_fish()
 	_build_camera()
 	_build_ui()
 	food_registry.setup(self)
@@ -847,46 +905,112 @@ func _setup_fish_materials(node: Node, freq: float, amp: float, phase: float, ba
 	if node is MeshInstance3D:
 		var mi := node as MeshInstance3D
 		if mi.mesh != null:
+			mi.set_instance_shader_parameter("swim_freq", freq)
+			mi.set_instance_shader_parameter("swim_amp", amp)
+			mi.set_instance_shader_parameter("phase_offset", phase)
 			for s in range(mi.mesh.get_surface_count()):
 				var orig_m := mi.mesh.surface_get_material(s)
 				var mname := orig_m.resource_name if orig_m != null else ""
-				var sm := ShaderMaterial.new()
-				sm.shader = shader_fish
+				var skin: Texture2D = null
 				if mname.begins_with("DetailSkin_") and orig_m is BaseMaterial3D:
-					var skin := (orig_m as BaseMaterial3D).albedo_texture
-					if skin:
+					skin = (orig_m as BaseMaterial3D).albedo_texture
+				var is_fw_mat: bool = orig_m is ShaderMaterial and orig_m.shader == shader_fish
+				var fw_id: int = int(orig_m.get_shader_parameter("freshwater")) if is_fw_mat else 0
+				var sm: ShaderMaterial = null
+				var cache_key := ""
+				if track:
+					var skin_id := skin.get_rid().get_id() if skin != null else 0
+					cache_key = "%s|%d|%d|%d" % [mname, skin_id, fw_id, roundi(base_emit * 100.0)]
+					if _fish_mat_cache.has(cache_key):
+						sm = _fish_mat_cache[cache_key]
+				if sm == null:
+					sm = ShaderMaterial.new()
+					sm.shader = shader_fish
+					if skin != null:
 						sm.set_shader_parameter("skin", skin)
 						sm.set_shader_parameter("patterned", true)
-				sm.set_shader_parameter("detailed", mname.begins_with("Detail"))
-				sm.set_shader_parameter("fin", "DetailFin" in mname)
-				sm.set_shader_parameter("eye", "DetailEye" in mname)
-				if orig_m is ShaderMaterial and orig_m.shader == shader_fish:
-					sm.set_shader_parameter("freshwater", orig_m.get_shader_parameter("freshwater"))
-					sm.set_shader_parameter("eye", mname.ends_with("Eye"))
-					sm.set_shader_parameter("fin", mname.ends_with("Fin"))
-				sm.set_shader_parameter("swim_freq", freq)
-				sm.set_shader_parameter("swim_amp", amp)
-				sm.set_shader_parameter("phase_offset", phase)
-				if "Neon" in mname:
-					sm.set_shader_parameter("emissive_boost", 1.15)
-					sm.set_shader_parameter("roughness_val", 0.25)
-				elif "Eye" in mname:
-					sm.set_shader_parameter("emissive_boost", 0.0)
-					sm.set_shader_parameter("roughness_val", 0.06)
-				elif "Fin" in mname:
-					sm.set_shader_parameter("emissive_boost", base_emit + 0.12)
-					sm.set_shader_parameter("roughness_val", 0.34)
-				else:
-					sm.set_shader_parameter("emissive_boost", base_emit)
-					sm.set_shader_parameter("roughness_val", 0.42)
-				if track: fish_mats.append(sm)
+					sm.set_shader_parameter("detailed", mname.begins_with("Detail"))
+					sm.set_shader_parameter("fin", "DetailFin" in mname)
+					sm.set_shader_parameter("eye", "DetailEye" in mname)
+					if is_fw_mat:
+						sm.set_shader_parameter("freshwater", fw_id)
+						sm.set_shader_parameter("eye", mname.ends_with("Eye"))
+						sm.set_shader_parameter("fin", mname.ends_with("Fin"))
+					if "Neon" in mname:
+						sm.set_shader_parameter("emissive_boost", 1.15)
+						sm.set_shader_parameter("roughness_val", 0.25)
+					elif "Eye" in mname:
+						sm.set_shader_parameter("emissive_boost", 0.0)
+						sm.set_shader_parameter("roughness_val", 0.06)
+					elif "Fin" in mname:
+						sm.set_shader_parameter("emissive_boost", base_emit + 0.12)
+						sm.set_shader_parameter("roughness_val", 0.34)
+					else:
+						sm.set_shader_parameter("emissive_boost", base_emit)
+						sm.set_shader_parameter("roughness_val", 0.42)
+					if track:
+						_fish_mat_cache[cache_key] = sm
+						fish_mats.append(sm)
 				mi.set_surface_override_material(s, sm)
 	for ch in node.get_children():
 		_setup_fish_materials(ch, freq, amp, phase, base_emit, track)
 
+func _register_stock_specs() -> void:
+	stock_specs.clear()
+	var classic := [
+		["guppy", "res://assets/models/detail_guppy.glb", 0.16, 0.32, 8.7, 0.095, Vector3(-1.25, 0.52, -0.54), Vector3(1.25, 1.18, 0.56), 0.12],
+		["tetra", "res://assets/models/detail_neontetra.glb", 0.125, 0.47, 11.1, 0.082, Vector3(-1.35, 0.36, -0.60), Vector3(1.35, 1.18, 0.62), 0.14],
+		["clownfish", "res://assets/models/detail_clownfish.glb", 0.19, 0.25, 7.6, 0.085, Vector3(0.68, 0.30, -0.10), Vector3(1.24, 0.68, 0.46), 0.06],
+		["angelfish", "res://assets/models/detail_angelfish.glb", 0.23, 0.19, 4.6, 0.072, Vector3(-1.26, 0.50, -0.48), Vector3(0.75, 1.04, 0.52), 0.05],
+		["goldfish", "res://assets/models/detail_goldfish.glb", 0.20, 0.23, 5.8, 0.088, Vector3(-1.22, 0.42, -0.48), Vector3(1.15, 1.12, 0.56), 0.08],
+		["betta", "res://assets/models/detail_betta.glb", 0.23, 0.21, 5.0, 0.095, Vector3(-0.90, 0.46, -0.45), Vector3(0.85, 1.12, 0.50), 0.14],
+		["bluetang", "res://assets/models/detail_bluetang.glb", 0.20, 0.34, 8.0, 0.085, Vector3(-0.45, 0.36, -0.45), Vector3(1.26, 1.02, 0.54), 0.08],
+		["yellowtang", "res://assets/models/detail_yellowtang.glb", 0.18, 0.32, 7.8, 0.082, Vector3(-0.55, 0.34, -0.45), Vector3(1.22, 0.96, 0.54), 0.10],
+		["discus", "res://assets/models/detail_discus.glb", 0.22, 0.17, 4.4, 0.068, Vector3(-1.12, 0.48, -0.40), Vector3(0.62, 0.96, 0.44), 0.08],
+		["koicarp", "res://assets/models/detail_koicarp.glb", 0.24, 0.22, 5.2, 0.090, Vector3(-1.26, 0.56, -0.48), Vector3(1.18, 1.14, 0.48), 0.06],
+	]
+	for item in classic:
+		var ps: PackedScene = load(String(item[1])) as PackedScene
+		stock_specs[String(item[0])] = {
+			"scene": ps, "length": float(item[2]), "speed": float(item[3]),
+			"freq": float(item[4]), "amp": float(item[5]),
+			"zone_min": item[6], "zone_max": item[7], "emit": float(item[8]),
+		}
+	for entry in Collection.ENTRIES:
+		var home: Vector3 = entry[2]
+		stock_specs[String(entry[0])] = {
+			"scene": Collection.model(String(entry[0])),
+			"length": float(entry[3]), "speed": float(entry[4]),
+			"freq": float(entry[5]), "amp": float(entry[6]),
+			"zone_min": Vector3(-1.24, maxf(0.27, home.y - 0.13), -0.54),
+			"zone_max": Vector3(1.24, minf(1.02, home.y + 0.13), 0.54),
+			"emit": 0.055,
+		}
+	var fw_zones := {
+		"danio": [Vector3(-1.25, 0.56, -0.52), Vector3(1.25, 1.16, 0.52)],
+		"rummynose": [Vector3(-1.30, 0.40, -0.54), Vector3(1.28, 1.12, 0.54)],
+		"corydoras": [Vector3(-1.25, 0.18, -0.48), Vector3(1.15, 0.36, 0.48)],
+		"gourami": [Vector3(-1.05, 0.54, -0.46), Vector3(1.05, 1.12, 0.48)],
+		"german_ram": [Vector3(-1.10, 0.28, -0.44), Vector3(1.15, 0.78, 0.50)],
+		"threadfin_rainbow": [Vector3(-1.25, 0.62, -0.50), Vector3(1.25, 1.14, 0.52)],
+	}
+	for fid_v: Variant in fw_zones:
+		var fid: String = String(fid_v)
+		var entry: Dictionary = FreshwaterPack.get_entry(fid)
+		if entry.is_empty():
+			continue
+		var zpair: Array = fw_zones[fid]
+		stock_specs[fid] = {
+			"scene": null,
+			"length": float(entry["body_len"]), "speed": float(entry["speed"]),
+			"freq": float(entry["swim_freq"]), "amp": float(entry["swim_amp"]),
+			"zone_min": zpair[0], "zone_max": zpair[1],
+			"emit": float(entry["base_emit"]),
+		}
+
 func _spawn_fish_one(species: String, ps: PackedScene, pos: Vector3, sc: float, speed: float, freq: float, amp: float, zone_min: Vector3, zone_max: Vector3, base_emit: float) -> void:
 	if not stock_specs.has(species):
-		stock_specs[species] = {"scene": ps, "length": sc, "speed": speed, "freq": freq, "amp": amp, "emit": base_emit, "index": fishes.size()}
+		stock_specs[species] = {"scene": ps, "length": sc, "speed": speed, "freq": freq, "amp": amp, "emit": base_emit, "zone_min": zone_min, "zone_max": zone_max}
 	var pivot := Node3D.new()
 	var inst := ps.instantiate()
 	var phase := rng.randf_range(0.0, TAU)
@@ -1026,11 +1150,69 @@ func _refresh_school_description() -> void:
 	var critters := 0
 	for id in CRITTER_GROUPS:
 		if id != "pleco": critters += stock_count(id)
-	school_description = "%d 物种 %d 尾鱼群 · %d 只虾蟹螺与奇趣生物" % [species_set.size(), fishes.size(), critters] if critters > 0 else "%d 物种 %d 尾鱼群 · 虾蟹螺生态" % [species_set.size(), fishes.size()]
+	if fishes.is_empty() and critters == 0:
+		school_description = "空缸 · 按 I 打开展台放鱼"
+	elif fishes.is_empty():
+		school_description = "0 尾鱼 · %d 只虾蟹螺与奇趣生物" % critters
+	else:
+		school_description = "%d 物种 %d 尾鱼群 · %d 只虾蟹螺与奇趣生物" % [species_set.size(), fishes.size(), critters] if critters > 0 else "%d 物种 %d 尾鱼群 · 虾蟹螺生态" % [species_set.size(), fishes.size()]
+
+func clear_all_livestock() -> void:
+	for fish in fishes:
+		var node: Node3D = fish.get("node") as Node3D
+		if is_instance_valid(node):
+			tank_hide_list.erase(node)
+			node.queue_free()
+	fishes.clear()
+	freshwater_nodes.clear()
+	fish_mats.clear()
+	_fish_mat_cache.clear()
+	if shrimp_colony and shrimp_colony.has_method("clear_all"):
+		shrimp_colony.clear_all()
+	if crab_colony and crab_colony.has_method("clear_all"):
+		crab_colony.clear_all()
+	if bottom_critters and bottom_critters.has_method("clear_all"):
+		bottom_critters.clear_all()
+	if exotic_fauna and exotic_fauna.has_method("clear_all"):
+		exotic_fauna.clear_all()
+	if designer and designer.burrow:
+		designer.burrow.stop()
+	_refresh_school_description()
+	_apply_mood(current_mood)
+	if _is_main_app and not _loading_save:
+		save_tank()
+
+func populate_default_livestock() -> void:
+	var prev_loading := _loading_save
+	_loading_save = true
+	clear_all_livestock()
+	_spawn_all_fish()
+	if shrimp_colony and shrimp_colony.has_method("spawn_defaults"):
+		shrimp_colony.spawn_defaults(self)
+	if crab_colony and crab_colony.has_method("spawn_defaults"):
+		crab_colony.spawn_defaults(self)
+	if bottom_critters and bottom_critters.has_method("spawn_defaults"):
+		bottom_critters.spawn_defaults()
+	if exotic_fauna and exotic_fauna.has_method("spawn_defaults"):
+		exotic_fauna.spawn_defaults(self)
+	if designer and designer.active:
+		for fish in fishes:
+			if is_instance_valid(fish.node):
+				fish.node.visible = false
+	_apply_style(styles.detailed)
+	if shrimp_colony: shrimp_colony.set_edit_mode(designer.active)
+	if crab_colony: crab_colony.set_edit_mode(designer.active)
+	if bottom_critters: bottom_critters.set_edit_mode(designer.active)
+	if exotic_fauna: exotic_fauna.set_edit_mode(designer.active)
+	_loading_save = prev_loading
+	_refresh_school_description()
+	_apply_mood(current_mood)
+	if _is_main_app and not _loading_save:
+		save_tank()
 
 func _spawn_procedural_fish(species: String, pos: Vector3, sc: float, speed: float, freq: float, amp: float, zone_min: Vector3, zone_max: Vector3, base_emit: float) -> void:
 	if not stock_specs.has(species):
-		stock_specs[species] = {"scene": null, "length": sc, "speed": speed, "freq": freq, "amp": amp, "emit": base_emit, "index": fishes.size()}
+		stock_specs[species] = {"scene": null, "length": sc, "speed": speed, "freq": freq, "amp": amp, "emit": base_emit, "zone_min": zone_min, "zone_max": zone_max}
 	var pivot := Node3D.new()
 	var inst := FreshwaterPack.build(species, detailed_fish)
 	var phase := rng.randf_range(0.0, TAU)
@@ -1175,9 +1357,25 @@ func _build_ui() -> void:
 	filter_btn.pressed.connect(_toggle_filter_flow)
 	hbox.add_child(filter_btn)
 
+	food_selector = OptionButton.new()
+	food_selector.focus_mode = Control.FOCUS_NONE
+	var food_ids: Array[String] = FoodCatalog.get_all_ids()
+	for fi in range(food_ids.size()):
+		var fid: String = food_ids[fi]
+		food_selector.add_item(FoodCatalog.get_label(fid))
+		food_selector.set_item_metadata(fi, fid)
+		if fid == selected_food_type:
+			food_selector.select(fi)
+	food_selector.item_selected.connect(func(idx: int) -> void:
+		var meta: Variant = food_selector.get_item_metadata(idx)
+		if meta != null:
+			selected_food_type = String(meta)
+	)
+	hbox.add_child(food_selector)
+
 	var feed_btn := Button.new()
-	feed_btn.text = "✨ 投喂鱼食 (Space)"
-	feed_btn.pressed.connect(_drop_food_pellets)
+	feed_btn.text = "✨ 投喂 (Space)"
+	feed_btn.pressed.connect(func() -> void: _drop_food_pellets())
 	hbox.add_child(feed_btn)
 
 	tide_btn = Button.new()
@@ -1187,12 +1385,12 @@ func _build_ui() -> void:
 	hbox.add_child(tide_btn)
 
 	# Primary navigation is separate from the lighting and feeding controls.
-	dock_panel.offset_left = -332
-	dock_panel.offset_right = 332
+	dock_panel.offset_left = -415
+	dock_panel.offset_right = 415
 	var nav := PanelContainer.new()
 	hud_root.add_child(nav)
 	nav.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
-	nav.offset_left = -570
+	nav.offset_left = -648
 	nav.offset_right = -20
 	nav.offset_top = 18
 	nav.add_theme_stylebox_override("panel", sb)
@@ -1202,6 +1400,8 @@ func _build_ui() -> void:
 	designer = Designer.new()
 	designer.styles = styles
 	designer.generator.styles = styles
+	save_nav_btn = designer.generator._button(actions, "保存", func() -> void: save_tank())
+	save_nav_btn.focus_mode = Control.FOCUS_NONE
 	var stock_button := designer.generator._button(actions, "放鱼 · 展台   I", _open_showroom, true)
 	stock_button.focus_mode = Control.FOCUS_NONE
 	styles.add_button(actions,designer.generator)
@@ -1251,19 +1451,20 @@ func _build_ui() -> void:
 	filter_sys.setup()
 	_sync_filter_params()
 	designer.filter_mode_changed.connect(_on_filter_mode_changed)
+	var spawn_defaults_now: bool = not _is_main_app
 	shrimp_colony = ShrimpColony.new()
 	add_child(shrimp_colony)
-	shrimp_colony.setup(self, shader_caustics, styles.detailed)
+	shrimp_colony.setup(self, shader_caustics, styles.detailed, spawn_defaults_now)
 	crab_colony = CrabColony.new()
 	add_child(crab_colony)
-	crab_colony.setup(self, shader_caustics, styles.detailed)
+	crab_colony.setup(self, shader_caustics, styles.detailed, spawn_defaults_now)
 	bottom_critters = BottomCritters.new()
 	add_child(bottom_critters)
-	bottom_critters.setup(self, shader_caustics, styles.detailed)
+	bottom_critters.setup(self, shader_caustics, styles.detailed, spawn_defaults_now)
 	if ExoticFaunaPack:
 		exotic_fauna = ExoticFaunaPack.new()
 		add_child(exotic_fauna)
-		exotic_fauna.setup(self, shader_caustics, styles.detailed)
+		exotic_fauna.setup(self, shader_caustics, styles.detailed, spawn_defaults_now)
 	_refresh_school_description()
 	designer.tank_mode_changed.connect(_on_tank_mode_changed)
 	if designer.tide_test_btn:
@@ -1273,8 +1474,49 @@ func _build_ui() -> void:
 	if designer.tide_auto_chk:
 		designer.tide_auto_chk.toggled.connect(func(on): tidal_tank.auto_cycle = on)
 	designer.start_blank_empty_scene()
+	designer.save_requested.connect(func() -> void: save_tank())
+	designer.load_requested.connect(func() -> void: load_tank())
+	designer.clear_livestock_requested.connect(func() -> void: clear_all_livestock())
+	designer.default_livestock_requested.connect(func() -> void: populate_default_livestock())
+	_record_initial_stock()
+	designer.refresh_save_buttons(TankStorage.has_save())
+	if _is_main_app and TankStorage.has_save():
+		load_tank()
 	_refresh_obstacles()
 	get_viewport().size_changed.connect(_update_camera_transform)
+
+func _record_initial_stock() -> void:
+	_initial_stock.clear()
+	for sid_v: Variant in stock_specs:
+		var sid: String = String(sid_v)
+		_initial_stock[sid] = stock_count(sid)
+	for cid_v: Variant in CRITTER_GROUPS:
+		var cid: String = String(cid_v)
+		if not _initial_stock.has(cid):
+			_initial_stock[cid] = stock_count(cid)
+
+func save_tank(path: String = TankStorage.DEFAULT_PATH) -> bool:
+	var ok: bool = TankStorage.save_tank(self, path)
+	if ok:
+		if designer != null:
+			designer.refresh_save_buttons(TankStorage.has_save())
+			if designer.active:
+				designer._update_status("已持久化保存当前鱼缸！")
+		if save_nav_btn != null:
+			save_nav_btn.text = "已保存 ✓"
+			get_tree().create_timer(1.8).timeout.connect(func() -> void:
+				if is_instance_valid(save_nav_btn):
+					save_nav_btn.text = "保存"
+			)
+	return ok
+
+func load_tank(path: String = TankStorage.DEFAULT_PATH) -> bool:
+	var ok: bool = TankStorage.load_tank(self, path)
+	if ok and designer != null:
+		designer.refresh_save_buttons(TankStorage.has_save())
+		if designer.active:
+			designer._update_status("已读取鱼缸存档！")
+	return ok
 
 func _on_tank_mode_changed(mode: int) -> void:
 	var is_tidal := (mode == 2)
@@ -1305,8 +1547,8 @@ func _on_tank_mode_changed(mode: int) -> void:
 		tide_btn.visible = is_tidal
 		var dock := tide_btn.get_parent().get_parent() as Control
 		if dock:
-			dock.offset_left = -450 if is_tidal else -332
-			dock.offset_right = 450 if is_tidal else 332
+			dock.offset_left = -520 if is_tidal else -415
+			dock.offset_right = 520 if is_tidal else 415
 	_sync_filter_params()
 	_refresh_tide_buttons()
 	food_registry.clear_all()
@@ -1460,12 +1702,15 @@ func stock_count(id: String) -> int:
 	return n
 
 func release_fish(id: String, count: int) -> String:
+	if count <= 0: return "数量无效"
 	_refresh_obstacles()
 	if id == "ray":
 		if tidal_tank.active: return "魟鱼需要普通缸的连续砂面"
 		if designer.burrow.visible: return "缸里已有魟鱼"
 		designer.demo_burrow()
 		if not designer.burrow.visible: return "请先在前景留出一片空砂面"
+		if _is_main_app and not _loading_save:
+			save_tank()
 		return ""
 	if CRITTER_GROUPS.has(id) and id != "pleco":
 		return release_critter(id, count)
@@ -1475,46 +1720,98 @@ func release_fish(id: String, count: int) -> String:
 	var right := minf(tank_half_x - 0.20, tidal_tank.DROP_X - 0.24) if tidal else tank_half_x - 0.20
 	var points: Array[Vector3] = []
 	for i in count:
-		for attempt in 60:
+		var chosen := false
+		# Tier 1: spacious placement away from new batch peers and hardscape.
+		for attempt in 30:
 			var x := rng.randf_range(-tank_half_x + 0.20, right)
 			var z := rng.randf_range(-tank_half_z * 0.45, tank_half_z * 0.72)
-			var floor_y := habitat.sand_y(x,z)
+			var floor_y := habitat.sand_y(x, z)
 			var low := maxf(0.24, floor_y + 0.13)
 			if low > top: continue
 			var pos := Vector3(x, clampf(top * 0.8, low, top), z)
 			if id == "pleco": pos.y = floor_y
-			if id in ["corydoras","mandarin"]: pos.y = low
+			if id in ["corydoras", "mandarin"]: pos.y = low
 			var clear := true
 			for p in points:
-				if p.distance_to(pos) < 0.12: clear = false
-			if not hardscape.push(pos,0.09).is_zero_approx(): clear = false
+				if p.distance_to(pos) < 0.12:
+					clear = false
+					break
+			if clear and not hardscape.push(pos, 0.09).is_zero_approx(): clear = false
 			if clear:
 				points.append(pos)
+				chosen = true
 				break
-		if points.size() <= i: return "空间不足，请减少数量或调整造景"
+		# Tier 2: tighter spacing for large batches.
+		if not chosen:
+			for attempt in 25:
+				var x := rng.randf_range(-tank_half_x + 0.16, right)
+				var z := rng.randf_range(-tank_half_z * 0.65, tank_half_z * 0.78)
+				var floor_y := habitat.sand_y(x, z)
+				var low := maxf(0.24, floor_y + 0.13)
+				if low > top: continue
+				var pos := Vector3(x, clampf(rng.randf_range(low, top), low, top), z)
+				if id == "pleco": pos.y = floor_y
+				if id in ["corydoras", "mandarin"]: pos.y = low
+				var clear := true
+				for p in points:
+					if p.distance_to(pos) < 0.04:
+						clear = false
+						break
+				if clear and not hardscape.push(pos, 0.05).is_zero_approx(): clear = false
+				if clear:
+					points.append(pos)
+					chosen = true
+					break
+		# Tier 3: allow overlapping placement, still respecting hardscape and water bounds.
+		if not chosen:
+			for attempt in 20:
+				var x := rng.randf_range(-tank_half_x + 0.16, right)
+				var z := rng.randf_range(-tank_half_z * 0.65, tank_half_z * 0.78)
+				var floor_y := habitat.sand_y(x, z)
+				var low := maxf(0.24, floor_y + 0.13)
+				if low > top: continue
+				var pos := Vector3(x, clampf(rng.randf_range(low, top), low, top), z)
+				pos += hardscape.push(pos, 0.06)
+				pos.x = clampf(pos.x, -tank_half_x + 0.16, right)
+				pos.z = clampf(pos.z, -tank_half_z * 0.65, tank_half_z * 0.78)
+				floor_y = habitat.sand_y(pos.x, pos.z)
+				low = maxf(0.24, floor_y + 0.13)
+				if low > top: continue
+				pos.y = floor_y if id == "pleco" else (low if id in ["corydoras", "mandarin"] else clampf(pos.y, low, top))
+				points.append(pos)
+				chosen = true
+				break
+		if not chosen: return "当前水位过低，暂无可用空间"
 	for pos in points:
 		if id == "pleco":
 			bottom_critters.add_pleco({"x":pos.x,"z":pos.z,"yaw":rng.randf_range(-PI,PI),"scale":1.0,"rest":2.0})
 			continue
 		var spec: Dictionary = stock_specs[id]
-		var ref: Dictionary = fishes[spec.index]
+		var zmin: Vector3 = spec.zone_min
+		var zmax: Vector3 = spec.zone_max
 		if spec.scene:
-			_spawn_fish_one(id, spec.scene, pos, spec.length, spec.speed, spec.freq, spec.amp, ref.zone_min, ref.zone_max, spec.emit)
+			_spawn_fish_one(id, spec.scene, pos, spec.length, spec.speed, spec.freq, spec.amp, zmin, zmax, spec.emit)
 			styles.apply(fishes.back().node,"fish")
 		else:
-			_spawn_procedural_fish(id, pos, spec.length, spec.speed, spec.freq, spec.amp, ref.zone_min, ref.zone_max, spec.emit)
+			_spawn_procedural_fish(id, pos, spec.length, spec.speed, spec.freq, spec.amp, zmin, zmax, spec.emit)
 			FreshwaterPack.set_detailed(freshwater_nodes.back(), styles.detailed)
+		if designer != null and designer.active:
+			fishes.back().node.visible = false
 		_add_ripple(pos.x, pos.z, 0.72)
+	if id == "pleco" and bottom_critters != null:
+		bottom_critters.set_detailed(styles.detailed)
+		bottom_critters.set_edit_mode(designer.active)
 	_refresh_school_description()
 	_apply_mood(current_mood)
+	if _is_main_app and not _loading_save:
+		save_tank()
 	return ""
 
 # Shrimp, crabs, snails and exotic fauna choose their own sand or water positions.
 func release_critter(id: String, count: int) -> String:
+	if count <= 0: return "数量无效"
 	var colony = critter_colony(id)
 	if colony == null: return "该生物暂未加入鱼缸"
-	var limit: int = CRITTER_LIMITS.get(id, 16)
-	if stock_count(id) + count > limit: return "缸内最多容纳 %d 只" % limit
 	var added := 0
 	for i in count:
 		var ok := false
@@ -1536,7 +1833,66 @@ func release_critter(id: String, count: int) -> String:
 	if colony.has_method("set_edit_mode"): colony.set_edit_mode(designer.active)
 	_refresh_school_description()
 	_apply_mood(current_mood)
+	if _is_main_app and not _loading_save:
+		save_tank()
 	return "" if added == count else "空间有限，仅放入 %d 只" % added
+
+func remove_fish(id: String, count: int) -> String:
+	if count <= 0: return "数量无效"
+	if focus != null:
+		focus.stop(self)
+	if id == "ray":
+		if designer == null or designer.burrow == null or not designer.burrow.visible:
+			return "缸内暂无魟鱼"
+		designer.burrow.stop()
+		_refresh_school_description()
+		_apply_mood(current_mood)
+		if _is_main_app and not _loading_save:
+			save_tank()
+		return ""
+	if id == "pleco":
+		if bottom_critters == null:
+			return "缸内暂无该生物"
+		var removed_pleco: int = bottom_critters.remove_species("pleco", count)
+		if removed_pleco == 0:
+			return "缸内暂无该生物"
+		_refresh_school_description()
+		_apply_mood(current_mood)
+		if _is_main_app and not _loading_save:
+			save_tank()
+		return ""
+	if CRITTER_GROUPS.has(id):
+		var colony = critter_colony(id)
+		if colony == null or not colony.has_method("remove_species"):
+			return "该生物暂不支持移出"
+		var removed_c: int = colony.remove_species(id, count)
+		if removed_c == 0:
+			return "缸内暂无该生物"
+		_refresh_school_description()
+		_apply_mood(current_mood)
+		if _is_main_app and not _loading_save:
+			save_tank()
+		return ""
+	var removed := 0
+	for i in range(fishes.size() - 1, -1, -1):
+		if fishes[i].species == id:
+			var node: Node3D = fishes[i].get("node") as Node3D
+			if is_instance_valid(node):
+				tank_hide_list.erase(node)
+				for child in node.get_children():
+					freshwater_nodes.erase(child)
+				node.queue_free()
+			fishes.remove_at(i)
+			removed += 1
+			if removed >= count:
+				break
+	if removed == 0:
+		return "缸内暂无该生物"
+	_refresh_school_description()
+	_apply_mood(current_mood)
+	if _is_main_app and not _loading_save:
+		save_tank()
+	return ""
 
 func _open_generator() -> void:
 	focus.stop(self)
@@ -1564,7 +1920,10 @@ func _toggle_design_mode() -> void:
 		restore_hud = hud_root.visible
 	hud_root.visible = false if next_on else restore_hud
 	is_dragging = false
-	if not next_on: _fit_tank_to_sand()
+	if not next_on:
+		_fit_tank_to_sand()
+		if get_tree().current_scene == self:
+			save_tank()
 	designer.set_active(next_on)
 	if tidal_tank:
 		tidal_tank.set_edit_mode(next_on)
@@ -1713,22 +2072,75 @@ func _apply_mood(idx: int) -> void:
 	for i in range(mood_buttons.size()):
 		mood_buttons[i].modulate = Color(1.0, 1.0, 1.0, 1.0) if i == idx else Color(0.72, 0.80, 0.86, 0.82)
 
-func _drop_food_pellets() -> void:
-	var pm := SphereMesh.new()
-	pm.radial_segments = 6; pm.rings = 3; pm.radius = 0.014; pm.height = 0.028
+func _drop_food_pellets(food_type: String = "") -> void:
+	var ftype: String = food_type if not food_type.is_empty() else selected_food_type
+	var cfg: Dictionary = FoodCatalog.get_food(ftype)
+	if cfg.is_empty():
+		ftype = "general_pellet"
+		cfg = FoodCatalog.get_food(ftype)
+	var radius: float = float(cfg.get("radius", 0.014))
+	var visual_kind: String = String(cfg.get("visual", "pellet"))
+	var pm: PrimitiveMesh
+	if visual_kind == "flake":
+		var cm := CylinderMesh.new()
+		cm.top_radius = radius
+		cm.bottom_radius = radius * 0.92
+		cm.height = 0.004
+		cm.radial_segments = 8
+		pm = cm
+	elif visual_kind == "wafer":
+		var cm := CylinderMesh.new()
+		cm.top_radius = radius
+		cm.bottom_radius = radius * 1.06
+		cm.height = 0.010
+		cm.radial_segments = 10
+		pm = cm
+	else:
+		var sm := SphereMesh.new()
+		sm.radial_segments = 6
+		sm.rings = 3
+		sm.radius = radius
+		sm.height = radius * 2.0
+		pm = sm
 	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(1.0, 0.78, 0.28)
-	mat.emission_enabled = true
-	mat.emission = Color(1.0, 0.72, 0.22)
-	mat.emission_energy_multiplier = 0.8
-	for i in range(7):
+	var col: Color = FoodCatalog.get_color(ftype)
+	mat.albedo_color = col
+	if bool(cfg.get("emission", false)):
+		mat.emission_enabled = true
+		mat.emission = col * 0.95
+		mat.emission_energy_multiplier = 0.8
+	else:
+		mat.roughness = 0.72
+		mat.metallic = 0.02
+	var drop_count: int = int(cfg.get("drop_count", 7))
+	var sink_speed: float = float(cfg.get("sink_speed", 0.058))
+	var drift_scale: float = float(cfg.get("drift_scale", 0.72))
+	var max_sink_depth: float = float(cfg.get("max_sink_depth", 0.0))
+	var ttl: float = float(cfg.get("ttl", 14.0))
+	var settles_to_benthic: bool = bool(cfg.get("settles_to_benthic", false))
+	var benthic_portions: int = int(cfg.get("benthic_portions", 3))
+	var benthic_ttl: float = float(cfg.get("benthic_ttl", 45.0))
+	var wy: float = tidal_tank.water_y if (tidal_tank and tidal_tank.active) else water_level
+	for i in range(drop_count):
 		var mi := MeshInstance3D.new()
-		mi.mesh = pm; mi.material_override = mat
-		var wy := tidal_tank.water_y if (tidal_tank and tidal_tank.active) else water_level
+		mi.mesh = pm
+		mi.material_override = mat
 		var pos := Vector3(rng.randf_range(-0.85, 0.85), wy - 0.03, rng.randf_range(-0.38, 0.38))
 		mi.position = pos
 		add_child(mi)
-		pellets.append({"node": mi, "pos": pos, "age": 0.0})
+		pellets.append({
+			"node": mi,
+			"pos": pos,
+			"age": 0.0,
+			"food_type": ftype,
+			"sink_speed": sink_speed,
+			"drift_scale": drift_scale,
+			"max_sink_depth": max_sink_depth,
+			"ttl": ttl,
+			"settles_to_benthic": settles_to_benthic,
+			"benthic_portions": benthic_portions,
+			"benthic_ttl": benthic_ttl,
+		})
 		_add_ripple(pos.x, pos.z, 1.0)
 
 func _input(event: InputEvent) -> void:
@@ -1750,6 +2162,9 @@ func _input(event: InputEvent) -> void:
 	if designer == null or designer.generator.visible:
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
+		if designer.active and designer.handle_key(event):
+			get_viewport().set_input_as_handled()
+			return
 		if event.keycode == KEY_B:
 			get_viewport().set_input_as_handled()
 			if designer.active:
@@ -1821,6 +2236,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				last_mouse = mb.position
 				if mb.pressed:
 					designer.handle_viewport_click(camera, mb.position, false, 0.05)
+				else:
+					designer.handle_viewport_release()
 			else:
 				if mb.pressed: focus.press(self,mb.position)
 				elif is_dragging: focus.release(self,mb.position)
@@ -1946,8 +2363,8 @@ func _process(delta: float) -> void:
 	_update_sun()
 
 	var zone_scale := Vector3(tank_half_x/DEFAULT_HALF.x,water_level/1.32,tank_half_z/DEFAULT_HALF.y)
-	school_anchor = midwater_route.advance(dt, rng, false) * zone_scale
-	guppy_anchor = upper_route.advance(dt, rng, true) * zone_scale
+	school_anchor = midwater_route.advance(dt, rng, false, zone_scale, hardscape, habitat) * zone_scale
+	guppy_anchor = upper_route.advance(dt, rng, true, zone_scale, hardscape, habitat) * zone_scale
 	_update_pellets(dt)
 	food_registry.step(dt)
 	if filter_sys:
@@ -1977,18 +2394,41 @@ func _process(delta: float) -> void:
 		_step_verify_screenshots(dt)
 
 func _update_pellets(dt: float) -> void:
+	var wy: float = habitat.water_y
 	for i in range(pellets.size() - 1, -1, -1):
-		var p := pellets[i]
-		p["age"] += dt
+		var p: Dictionary = pellets[i]
+		p["age"] = float(p["age"]) + dt
 		var ppos: Vector3 = p["pos"]
 		var cur: Vector3 = get_water_current(ppos)
-		ppos += cur * dt * 0.72
-		ppos.y = maxf(0.18, ppos.y - 0.058 * dt)
+		var drift_scale: float = float(p.get("drift_scale", 0.72))
+		var sink_speed: float = float(p.get("sink_speed", 0.058))
+		var max_sink_depth: float = float(p.get("max_sink_depth", 0.0))
+		var ttl: float = float(p.get("ttl", 14.0))
+		ppos += cur * dt * drift_scale
 		ppos.x = clampf(ppos.x, -tank_half_x + 0.08, tank_half_x - 0.08)
 		ppos.z = clampf(ppos.z, -tank_half_z + 0.08, tank_half_z - 0.08)
+		var sand_y: float = habitat.sand_y(ppos.x, ppos.z)
+		var floor_y: float = maxf(0.16, sand_y + 0.015)
+		if max_sink_depth > 0.0:
+			ppos.y = maxf(maxf(floor_y, wy - max_sink_depth), ppos.y - sink_speed * dt)
+		else:
+			ppos.y = maxf(floor_y, ppos.y - sink_speed * dt)
+		if bool(p.get("settles_to_benthic", false)) and ppos.y <= floor_y + 0.012:
+			var pnode: Node3D = p["node"] as Node3D
+			if is_instance_valid(pnode):
+				pnode.queue_free()
+			pellets.remove_at(i)
+			food_registry.place_food(
+				self,
+				Vector2(ppos.x, ppos.z),
+				String(p.get("food_type", "algae_wafer")),
+				int(p.get("benthic_portions", 3)),
+				float(p.get("benthic_ttl", 45.0))
+			)
+			continue
 		p["pos"] = ppos
 		(p["node"] as Node3D).position = ppos
-		if p["age"] > 14.0:
+		if float(p["age"]) > ttl:
 			(p["node"] as Node3D).queue_free()
 			pellets.remove_at(i)
 

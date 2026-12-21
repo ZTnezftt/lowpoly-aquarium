@@ -23,7 +23,8 @@ func run() -> void:
 		assert(f.has("profile") and f.has("traits") and f.has("ai_state"))
 		species_seen[f["species"]] = true
 		if f.species in ["german_ram","threadfin_rainbow"]:
-			assert(f.traits == w.FreshwaterPack.get_entry(f.species).traits)
+			assert(w.Species.SPECIES_PROFILES.has(f.species))
+			assert(f.traits == w.Species.get_profile(f.species).traits)
 	assert(species_seen.size() == 21)
 	assert(w.shrimp_colony != null and w.crab_colony != null and w.bottom_critters != null)
 

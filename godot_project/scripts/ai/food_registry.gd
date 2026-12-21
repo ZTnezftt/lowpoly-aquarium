@@ -5,6 +5,7 @@ extends RefCounted
 # Completely isolated from showroom previews and cleared on tank switches.
 
 const Habitat = preload("res://scripts/ai/habitat.gd")
+const FoodCatalog = preload("res://scripts/ai/food_catalog.gd")
 
 const FOOD_COLORS := {
 	"algae_wafer": Color(0.24, 0.46, 0.22),
@@ -197,11 +198,12 @@ func _build_visual(food_type: String, radius: float, pos: Vector3, up_n: Vector3
 	var root := Node3D.new()
 	root.name = "Food_%s_%d" % [food_type, _next_id]
 	var mat := StandardMaterial3D.new()
-	mat.albedo_color = FOOD_COLORS.get(food_type, Color(0.55, 0.42, 0.24))
+	mat.albedo_color = FoodCatalog.get_color(food_type) if FoodCatalog.has_food(food_type) else FOOD_COLORS.get(food_type, Color(0.55, 0.42, 0.24))
 	mat.roughness = 0.72
 	mat.metallic = 0.02
 
-	if food_type == "algae_wafer":
+	var visual_kind: String = String(FoodCatalog.get_food(food_type).get("visual", ""))
+	if visual_kind == "wafer" or food_type == "algae_wafer":
 		var mi := MeshInstance3D.new()
 		var cm := CylinderMesh.new()
 		cm.top_radius = radius

@@ -27,7 +27,6 @@ const ENTRIES: Array[Dictionary] = [
 		"swim_freq": 9.4,
 		"swim_amp": 0.090,
 		"base_emit": 0.07,
-		"traits": ["schooling", "surface_cruise", "tidal_explorer"],
 	},
 	{
 		"id": "rummynose",
@@ -37,7 +36,6 @@ const ENTRIES: Array[Dictionary] = [
 		"swim_freq": 9.0,
 		"swim_amp": 0.088,
 		"base_emit": 0.09,
-		"traits": ["schooling", "current_surf", "tidal_explorer"],
 	},
 	{
 		"id": "corydoras",
@@ -47,7 +45,6 @@ const ENTRIES: Array[Dictionary] = [
 		"swim_freq": 7.4,
 		"swim_amp": 0.068,
 		"base_emit": 0.05,
-		"traits": ["bottom_forage", "schooling"],
 	},
 	{
 		"id": "gourami",
@@ -57,7 +54,6 @@ const ENTRIES: Array[Dictionary] = [
 		"swim_freq": 5.6,
 		"swim_amp": 0.072,
 		"base_emit": 0.10,
-		"traits": ["hover_inspect", "surface_cruise"],
 	},
 	{
 		"id": "german_ram",
@@ -67,7 +63,6 @@ const ENTRIES: Array[Dictionary] = [
 		"swim_freq": 6.6,
 		"swim_amp": 0.072,
 		"base_emit": 0.11,
-		"traits": ["hover_inspect", "bottom_forage", "tidal_explorer"],
 	},
 	{
 		"id": "threadfin_rainbow",
@@ -77,7 +72,6 @@ const ENTRIES: Array[Dictionary] = [
 		"swim_freq": 8.6,
 		"swim_amp": 0.084,
 		"base_emit": 0.10,
-		"traits": ["schooling", "current_surf", "tidal_explorer"],
 	},
 ]
 
@@ -99,7 +93,10 @@ static func build(id: String, detailed: bool = true) -> Node3D:
 
 	var mi: MeshInstance3D = MeshInstance3D.new()
 	mi.name = "FishMesh"
+	var entry: Dictionary = get_entry(id)
 	mi.mesh = _get_mesh(id, detailed)
+	mi.set_instance_shader_parameter("swim_freq", float(entry.get("swim_freq", 7.2)))
+	mi.set_instance_shader_parameter("swim_amp", float(entry.get("swim_amp", 0.08)))
 	mi.extra_cull_margin = 0.25
 	root.add_child(mi)
 	return root
@@ -343,8 +340,6 @@ static func _make_surface_material(
 	sm.set_shader_parameter("freshwater", markings.get(entry.get("id"), 0))
 	sm.set_shader_parameter("fin", kind == "Fin")
 	sm.set_shader_parameter("eye", kind == "Eye")
-	sm.set_shader_parameter("swim_freq", float(entry.get("swim_freq", 7.2)))
-	sm.set_shader_parameter("swim_amp", float(entry.get("swim_amp", 0.08)))
 	var base_emit: float = float(entry.get("base_emit", 0.07))
 	if kind == "Eye":
 		sm.set_shader_parameter("emissive_boost", 0.0)

@@ -13,6 +13,10 @@ signal apply_requested
 signal plant_created(plant: Node3D, sway: float, roughness: float)
 signal tank_mode_changed(mode: int)
 signal filter_mode_changed(mode: int)
+signal save_requested
+signal load_requested
+signal clear_livestock_requested
+signal default_livestock_requested
 
 var world: Node3D
 var shader_caustics: Shader
@@ -38,6 +42,8 @@ var refine_delay := 0.0
 
 const Template = preload("res://scripts/scenery_template.gd")
 const Contact = preload("res://scripts/stone_contact.gd")
+const TransformGizmo = preload("res://scripts/transform_gizmo.gd")
+const GHOST_SHADER = preload("res://shaders/placement_ghost.gdshader")
 var stone_preview: Contact
 var sink := 0.30
 var bank_strength := 0.75
@@ -76,10 +82,24 @@ var spline_y_height := 0.62
 # Live cursor preview visuals (exact ray-marched height!)
 var brush_ring_mi: MeshInstance3D
 var ghost_root: Node3D
-var ghost_mat: StandardMaterial3D
+var ghost_mat: ShaderMaterial
+var ghost_anchor_mi: MeshInstance3D
+var gizmo: TransformGizmo
 var ghost_built_key := ""
+var ghost_staged := false
+var ghost_manual_y := false
 var last_cursor_hit := Vector3.ZERO
 var has_cursor_hit := false
+
+# Gizmo control panel widgets
+var gizmo_panel: VBoxContainer
+var stage_actions_row: HBoxContainer
+var gizmo_mode_btns: Array[Button] = []
+var gizmo_scale_slider: HSlider
+var gizmo_scale_lbl: Label
+var transform_readout: Label
+var load_save_btn: Button
+var save_tank_btn: Button
 
 # Open-ground studio visuals & tank toggle list
 var workbench_root: Node3D
@@ -223,19 +243,34 @@ func _build_cursor_previews() -> void:
 	wood_drop_line_mi.visible = false
 	world.add_child(wood_drop_line_mi)
 
-	# 2. Translucent ghost preview root for exact Rock / Plant / Spline cursor placement!
+	# 2. High-contrast hologram ghost preview for exact Rock / Plant / Coral placement!
 	ghost_root = Node3D.new()
 	ghost_root.visible = false
 	world.add_child(ghost_root)
 
-	ghost_mat = StandardMaterial3D.new()
-	ghost_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	ghost_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-	ghost_mat.albedo_color = Color(0.32, 0.95, 1.0, 0.46)
-	ghost_mat.emission_enabled = true
-	ghost_mat.emission = Color(0.24, 0.86, 0.98)
-	ghost_mat.emission_energy_multiplier = 0.85
-	ghost_mat.render_priority = 8
+	ghost_mat = ShaderMaterial.new()
+	ghost_mat.shader = GHOST_SHADER
+	ghost_mat.render_priority = 12
+	ghost_mat.set_shader_parameter("staged", false)
+
+	# Crisp ground footprint ring + plumb line under ghost preview
+	ghost_anchor_mi = MeshInstance3D.new()
+	var gam := StandardMaterial3D.new()
+	gam.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	gam.no_depth_test = true
+	gam.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	gam.albedo_color = Color(0.24, 1.0, 0.88, 0.90)
+	gam.cull_mode = BaseMaterial3D.CULL_DISABLED
+	gam.render_priority = 11
+	ghost_anchor_mi.material_override = gam
+	ghost_anchor_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	ghost_anchor_mi.visible = false
+	world.add_child(ghost_anchor_mi)
+
+	# 3. Blender-style 3D XYZ translation + rotation gizmo
+	gizmo = TransformGizmo.new()
+	gizmo.visible = false
+	world.add_child(gizmo)
 
 func _apply_ghost_mat_recursive(node: Node) -> void:
 	if node is MeshInstance3D:
@@ -268,27 +303,33 @@ func _rebuild_ghost_mesh() -> void:
 		var preview := MeshInstance3D.new()
 		preview.mesh = template.generate(current_tool)
 		if current_tool == 1:
-			stone_preview = Contact.new(preview.mesh, template.rock_yaw)
+			stone_preview = Contact.new(preview.mesh, template.yaw(current_tool) if not ghost_staged else ghost_root.rotation.y)
 		preview.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		preview.material_override = ghost_mat
-		preview.rotation.y = template.yaw(current_tool)
+		preview.rotation = Vector3.ZERO
 		ghost_root.add_child(preview)
 		styles.apply(preview,"stone" if current_tool==1 else "wood")
+		_apply_ghost_mat_recursive(ghost_root)
+		if not ghost_staged:
+			ghost_root.basis = Basis(Vector3.UP, template.yaw(current_tool))
+			ghost_root.scale = Vector3.ONE
 	elif current_tool == 3:
 		var cfg: Dictionary = PLANT_ASSETS[plant_idx]
 		if cfg.has("coral_kind"):
 			var inst := CoralPack.build(String(cfg["coral_kind"]), styles.detailed)
-			inst.scale = Vector3.ONE * plant_scale
-			_apply_ghost_mat_recursive(inst)
+			inst.scale = Vector3.ONE
 			ghost_root.add_child(inst)
+			_apply_ghost_mat_recursive(ghost_root)
 		else:
 			var ps: PackedScene = plant_scene(plant_idx)
 			if ps:
 				var inst := ps.instantiate() as Node3D
-				inst.scale = Vector3.ONE * plant_scale
-				_apply_ghost_mat_recursive(inst)
+				inst.scale = Vector3.ONE
 				ghost_root.add_child(inst)
 				styles.apply(inst,"plant")
+				_apply_ghost_mat_recursive(ghost_root)
+		if not ghost_staged:
+			ghost_root.basis = Basis(Vector3.UP, template.plant_yaw if fixed_plant_angle else 0.0)
+			ghost_root.scale = Vector3.ONE * plant_scale
 
 func _update_brush_ring(pos: Vector3) -> void:
 	var radius := .21 if current_tool == 4 else brush_radius
@@ -348,6 +389,11 @@ func set_active(on: bool) -> void:
 		brush_ring_mi.visible = false
 	if ghost_root:
 		ghost_root.visible = false
+	if ghost_anchor_mi:
+		ghost_anchor_mi.visible = false
+	if gizmo:
+		gizmo.detach()
+	_cancel_staged_placement(false)
 	for contact in surface.contacts:
 		var rock_material := contact.node.material_override as ShaderMaterial
 		rock_material.set_shader_parameter("water_level", -10.0 if on else world.water_level)
@@ -544,6 +590,14 @@ func _process(delta: float) -> void:
 		if refine_delay <= 0.0:
 			_rebuild_sand_geometry()
 
+	if active and gizmo and gizmo.visible and world and world.get("camera") != null:
+		var target_node: Node3D = ghost_root if ghost_staged else (selected if selected != null else (ghost_root if current_tool in [1, 2, 3] and ghost_root.visible else null))
+		if target_node != null and is_instance_valid(target_node):
+			gizmo.attach(_gizmo_pivot_for(target_node))
+			gizmo.update_scale(world.camera)
+		else:
+			gizmo.detach()
+
 	# Real-Time Aquatic Plant Growth Simulation (sprout 0.22 -> lush 1.0!)
 	if growth_speed > 0.001 and growing_plants.size() > 0:
 		for i in range(growing_plants.size() - 1, -1, -1):
@@ -717,23 +771,438 @@ func _spawn_plant_asset(pos: Vector3) -> void:
 		styles.apply(inst,"plant")
 	_update_status("已放置 " + String(cfg["name"]))
 
+func _gizmo_pivot_for(node: Node3D) -> Vector3:
+	if node == null or not is_instance_valid(node):
+		return Vector3.ZERO
+	var anchor: Vector3 = node.get_meta("anchor", Vector3.ZERO)
+	var min_y: float = INF
+	var max_y: float = -INF
+	var inv: Transform3D = node.global_transform.affine_inverse()
+	for part in _meshes(node):
+		var mi := part as MeshInstance3D
+		if mi == null or mi.mesh == null:
+			continue
+		var aabb: AABB = mi.get_aabb()
+		var local_box: AABB = (inv * mi.global_transform) * aabb
+		min_y = minf(min_y, local_box.position.y)
+		max_y = maxf(max_y, local_box.end.y)
+	var h: float = maxf(0.12, (max_y - min_y) if max_y > min_y else 0.24)
+	var lift: float = clampf(h * 0.42, 0.08, 0.26)
+	return node.global_position + anchor + Vector3(0.0, lift, 0.0)
+
+func _update_ghost_anchor() -> void:
+	if ghost_anchor_mi == null or ghost_root == null or not ghost_root.visible:
+		if ghost_anchor_mi:
+			ghost_anchor_mi.visible = false
+		return
+	var gp: Vector3 = ghost_root.position
+	var sy: float = get_sand_height_at(gp.x, gp.z) if (absf(gp.x) <= sand.sand_w * 0.5 and absf(gp.z) <= sand.sand_d * 0.5) else 0.0
+	var radius := 0.14
+	var inv: Transform3D = ghost_root.global_transform.affine_inverse()
+	for part in _meshes(ghost_root):
+		var mi := part as MeshInstance3D
+		if mi == null or mi.mesh == null:
+			continue
+		var local_box: AABB = (inv * mi.global_transform) * mi.get_aabb()
+		var rx := maxf(absf(local_box.position.x), absf(local_box.end.x))
+		var rz := maxf(absf(local_box.position.z), absf(local_box.end.z))
+		radius = maxf(radius, Vector2(rx, rz).length() * 0.88)
+	radius = clampf(radius, 0.10, 0.48)
+	var gam: StandardMaterial3D = ghost_anchor_mi.material_override as StandardMaterial3D
+	if gam:
+		gam.albedo_color = Color(1.0, 0.86, 0.30, 0.94) if ghost_staged else Color(0.24, 1.0, 0.88, 0.88)
+	var verts := PackedVector3Array()
+	var segs := 32
+	var half_w := clampf(radius * 0.08, 0.012, 0.024)
+	for i in range(segs):
+		var a0 := (float(i) / float(segs)) * TAU
+		var a1 := (float(i + 1) / float(segs)) * TAU
+		var r_in := maxf(0.02, radius - half_w)
+		var r_out := radius + half_w
+		var p0i := Vector3(gp.x + cos(a0) * r_in, 0.0, gp.z + sin(a0) * r_in)
+		var p0o := Vector3(gp.x + cos(a0) * r_out, 0.0, gp.z + sin(a0) * r_out)
+		var p1i := Vector3(gp.x + cos(a1) * r_in, 0.0, gp.z + sin(a1) * r_in)
+		var p1o := Vector3(gp.x + cos(a1) * r_out, 0.0, gp.z + sin(a1) * r_out)
+		p0i.y = get_sand_height_at(p0i.x, p0i.z) + 0.025
+		p0o.y = get_sand_height_at(p0o.x, p0o.z) + 0.025
+		p1i.y = get_sand_height_at(p1i.x, p1i.z) + 0.025
+		p1o.y = get_sand_height_at(p1o.x, p1o.z) + 0.025
+		verts.append(p0i); verts.append(p0o); verts.append(p1o)
+		verts.append(p0i); verts.append(p1o); verts.append(p1i)
+	# Vertical plumb ribbon connecting ground to lifted ghost!
+	if absf(gp.y - sy) > 0.025:
+		var y0 := minf(sy, gp.y)
+		var y1 := maxf(sy, gp.y)
+		var w := 0.008
+		var a := Vector3(gp.x - w, y0, gp.z)
+		var b := Vector3(gp.x + w, y0, gp.z)
+		var c := Vector3(gp.x + w, y1, gp.z)
+		var d := Vector3(gp.x - w, y1, gp.z)
+		verts.append(a); verts.append(b); verts.append(c)
+		verts.append(a); verts.append(c); verts.append(d)
+	var am := ArrayMesh.new()
+	var arr: Array = []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = verts
+	am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	ghost_anchor_mi.mesh = am
+	ghost_anchor_mi.visible = true
+
+func _update_gizmo_ui() -> void:
+	var show_panel: bool = ghost_staged or selected != null
+	if gizmo_panel:
+		gizmo_panel.visible = show_panel
+	if stage_actions_row:
+		stage_actions_row.visible = ghost_staged
+	if gizmo:
+		for i in range(gizmo_mode_btns.size()):
+			gizmo_mode_btns[i].set_pressed_no_signal(i == gizmo.mode)
+	_update_transform_readout()
+
+func _update_transform_readout() -> void:
+	if transform_readout == null:
+		return
+	var target: Node3D = ghost_root if ghost_staged else selected
+	if target == null or not is_instance_valid(target):
+		transform_readout.text = ""
+		return
+	var p: Vector3 = target.position
+	var e: Vector3 = target.rotation_degrees
+	var sc: Vector3 = target.scale
+	transform_readout.text = "位置  X %.2f  Y %.2f  Z %.2f m\n旋转  X %.0f°  Y %.0f°  Z %.0f°\n缩放  X %.2f  Y %.2f  Z %.2f" % [p.x, p.y, p.z, e.x, e.y, e.z, sc.x, sc.y, sc.z]
+	var avg_s: float = clampf((sc.x + sc.y + sc.z) / 3.0, 0.20, 4.0)
+	if gizmo_scale_slider != null:
+		gizmo_scale_slider.set_value_no_signal(clampf(avg_s, gizmo_scale_slider.min_value, gizmo_scale_slider.max_value))
+	if gizmo_scale_lbl != null:
+		gizmo_scale_lbl.text = "等比缩放  %.2f×" % avg_s
+
+func set_gizmo_mode(m: int) -> void:
+	if gizmo:
+		gizmo.set_mode(m)
+	_update_gizmo_ui()
+
+func refresh_save_buttons(has_saved: bool) -> void:
+	if load_save_btn != null:
+		load_save_btn.disabled = not has_saved
+
+func _stage_ghost_at(hp: Vector3) -> void:
+	_rebuild_ghost_mesh()
+	ghost_staged = true
+	ghost_manual_y = false
+	ghost_root.visible = true
+	ghost_root.position = hp
+	if current_tool == 1:
+		ghost_root.position.y = _stone_height(hp)
+	ghost_mat.set_shader_parameter("staged", true)
+	_update_ghost_anchor()
+	gizmo.attach(_gizmo_pivot_for(ghost_root))
+	if world and world.get("camera") != null:
+		gizmo.update_scale(world.camera)
+	_update_gizmo_ui()
+	_update_status("已定位虚影 · 拖动红/绿/蓝轴移动或旋转，Enter 确认放置，Esc 取消")
+
+func _cancel_staged_placement(reset_rot := true) -> void:
+	ghost_staged = false
+	ghost_manual_y = false
+	if ghost_mat:
+		ghost_mat.set_shader_parameter("staged", false)
+	if gizmo:
+		gizmo.end_drag()
+		if selected == null:
+			gizmo.detach()
+	if reset_rot and ghost_root and current_tool in [1, 2]:
+		ghost_root.basis = Basis(Vector3.UP, template.yaw(current_tool))
+		ghost_root.scale = Vector3.ONE
+	elif reset_rot and ghost_root and current_tool == 3:
+		ghost_root.scale = Vector3.ONE * plant_scale
+	if ghost_anchor_mi and not (ghost_root and ghost_root.visible):
+		ghost_anchor_mi.visible = false
+	_update_gizmo_ui()
+
+func confirm_staged_placement() -> Node3D:
+	if not ghost_staged or current_tool not in [1, 2, 3]:
+		return null
+	var target_pos: Vector3 = ghost_root.position
+	var target_basis: Basis = ghost_root.basis.orthonormalized()
+	var target_scale: Vector3 = ghost_root.scale
+	var manual_y: bool = ghost_manual_y
+	var placing_tool: int = current_tool
+	var placed: Node3D
+	if placing_tool in [1, 2]:
+		_place_template(target_pos)
+	elif placing_tool == 3:
+		_spawn_plant_asset(target_pos)
+	if placed_nodes.is_empty():
+		return null
+	placed = placed_nodes.back()
+	placed.position = target_pos
+	placed.basis = target_basis
+	placed.scale = target_scale
+	if placed.has_meta("template"):
+		var tpl: Template = placed.get_meta("template") as Template
+		if placing_tool == 1:
+			tpl.rock_yaw = fposmod(placed.rotation.y, TAU)
+		elif placing_tool == 2:
+			tpl.wood_yaw = fposmod(placed.rotation.y, TAU)
+		elif placing_tool == 3:
+			tpl.plant_yaw = fposmod(placed.rotation.y, TAU)
+			tpl.plant_scale = (target_scale.x + target_scale.y + target_scale.z) / 3.0
+	if placing_tool == 1 and not surface.contacts.is_empty():
+		var contact := surface.contacts.back() as Contact
+		contact.rebuild_profile((placed as MeshInstance3D).mesh, placed.rotation.y, target_scale)
+		contact.progress = 1.0
+		if manual_y:
+			var base_seat: float = contact.seat(sand, Vector2(target_pos.x, target_pos.z))
+			contact.y_offset = target_pos.y - base_seat
+		else:
+			contact.y_offset = 0.0
+		sand_dirty = true
+	_cancel_staged_placement(false)
+	ghost_root.visible = false
+	if ghost_anchor_mi:
+		ghost_anchor_mi.visible = false
+	if gizmo:
+		gizmo.detach()
+	_update_status("已放置！可继续点击空砂面摆放下一件")
+	return placed
+
+func _apply_gizmo_to_selected(res: Dictionary) -> void:
+	if selected == null or not is_instance_valid(selected):
+		return
+	var anchor: Vector3 = selected.get_meta("anchor", Vector3.ZERO)
+	var new_pos: Vector3 = res["pos"]
+	var new_basis: Basis = (res["basis"] as Basis).orthonormalized()
+	var new_scale: Vector3 = res.get("scale", selected.scale)
+	var ax_pos: Vector3 = new_pos + anchor
+	ax_pos.x = clampf(ax_pos.x, -sand.sand_w * 0.5, sand.sand_w * 0.5)
+	ax_pos.z = clampf(ax_pos.z, -sand.sand_d * 0.5, sand.sand_d * 0.5)
+	ax_pos.y = clampf(ax_pos.y, 0.01, maxf(0.5, tank_h))
+	new_pos = ax_pos - anchor
+	selected.position = new_pos
+	selected.basis = new_basis
+	selected.scale = new_scale
+	var kind: int = int(selected.get_meta("tool", 2))
+	var res_kind: String = String(res.get("kind", ""))
+	if kind == 1:
+		var contact: Contact = null
+		for c in surface.contacts:
+			if c.node == selected:
+				contact = c
+				break
+		if contact == null and selected.has_meta("preset_label"):
+			var data: Template = selected.get_meta("template") as Template
+			contact = Contact.new(data.generate(1), selected.rotation.y, new_scale)
+			contact.node = selected
+			contact.depth = data.rock_sink
+			contact.bank = data.rock_bank
+			contact.progress = 1.0
+			surface.contacts.append(contact)
+		if contact != null:
+			if res_kind == "scale":
+				contact.rebuild_profile((selected as MeshInstance3D).mesh, selected.rotation.y, new_scale)
+			if String(res.get("axis", "")) == "Y" and res_kind == "move":
+				var base_seat: float = contact.seat(sand, Vector2(selected.position.x, selected.position.z))
+				contact.y_offset = selected.position.y - base_seat
+			sand_dirty = true
+	if selected.has_meta("template"):
+		var tpl: Template = selected.get_meta("template") as Template
+		if kind == 1:
+			tpl.rock_yaw = fposmod(selected.rotation.y, TAU)
+		elif kind == 2:
+			tpl.wood_yaw = fposmod(selected.rotation.y, TAU)
+		elif kind == 3:
+			tpl.plant_yaw = fposmod(selected.rotation.y, TAU)
+			tpl.plant_scale = (new_scale.x + new_scale.y + new_scale.z) / 3.0
+	gizmo.attach(_gizmo_pivot_for(selected))
+	_update_transform_readout()
+	if res_kind == "rotate":
+		_update_status("旋转 %s 轴 · %.0f°（按住 Ctrl 按 15° 吸附）" % [String(res["axis"]), float(res["delta_scalar"])])
+	elif res_kind == "scale":
+		_update_status("缩放 %s · %.2f×（Shift 等比，Ctrl 吸附）" % [String(res["axis"]), float(res["delta_scalar"])])
+	else:
+		_update_status("移动 %s 轴 · %.2f m（按住 Ctrl 按 5cm 吸附）" % [String(res["axis"]), float(res["delta_scalar"])])
+
+func _apply_uniform_scale_to_active(target_s: float) -> void:
+	var s: float = clampf(target_s, 0.20, 4.0)
+	var vec := Vector3.ONE * s
+	if ghost_staged:
+		ghost_root.scale = vec
+		_update_ghost_anchor()
+		gizmo.attach(_gizmo_pivot_for(ghost_root))
+		_update_transform_readout()
+		_update_status("虚影缩放 · %.2f×" % s)
+	elif selected != null and is_instance_valid(selected):
+		selected.scale = vec
+		var kind: int = int(selected.get_meta("tool", 2))
+		if kind == 1:
+			for c in surface.contacts:
+				if c.node == selected:
+					c.rebuild_profile((selected as MeshInstance3D).mesh, selected.rotation.y, vec)
+					sand_dirty = true
+					break
+		elif kind == 3 and selected.has_meta("template"):
+			(selected.get_meta("template") as Template).plant_scale = s
+		gizmo.attach(_gizmo_pivot_for(selected))
+		_update_transform_readout()
+		_update_status("物件缩放 · %.2f×" % s)
+
+func _scale_active_by(mul: float) -> void:
+	var target: Node3D = ghost_root if ghost_staged else selected
+	if target == null or not is_instance_valid(target):
+		return
+	var avg_s: float = (target.scale.x + target.scale.y + target.scale.z) / 3.0
+	_apply_uniform_scale_to_active(avg_s * mul)
+
+func _reset_active_scale() -> void:
+	var base_s := plant_scale if (ghost_staged and current_tool == 3) else 1.0
+	_apply_uniform_scale_to_active(base_s)
+
+func _snap_active_to_sand() -> void:
+	if ghost_staged:
+		ghost_manual_y = false
+		ghost_root.position.y = _stone_height(ghost_root.position) if current_tool == 1 else (get_sand_height_at(ghost_root.position.x, ghost_root.position.z) - 0.01)
+		_update_ghost_anchor()
+		gizmo.attach(_gizmo_pivot_for(ghost_root))
+		_update_transform_readout()
+		_update_status("虚影已贴合底砂表面")
+	elif selected != null and is_instance_valid(selected):
+		var anchor: Vector3 = selected.get_meta("anchor", Vector3.ZERO)
+		var kind: int = int(selected.get_meta("tool", 2))
+		if kind == 1:
+			for c in surface.contacts:
+				if c.node == selected:
+					c.y_offset = 0.0
+					selected.position.y = c.seat(sand, Vector2(selected.position.x, selected.position.z))
+					sand_dirty = true
+					break
+		else:
+			var p: Vector3 = selected.position + anchor
+			selected.position.y = get_sand_height_at(p.x, p.z) - (0.01 if kind == 3 else 0.02) - anchor.y
+		gizmo.attach(_gizmo_pivot_for(selected))
+		_update_transform_readout()
+		_update_status("物件已贴合底砂表面")
+
+func _reset_active_rotation() -> void:
+	if ghost_staged:
+		var saved_scale: Vector3 = ghost_root.scale
+		ghost_root.basis = Basis.IDENTITY
+		ghost_root.scale = saved_scale
+		_update_ghost_anchor()
+		gizmo.attach(_gizmo_pivot_for(ghost_root))
+		_update_transform_readout()
+		_update_status("虚影旋转已归零")
+	elif selected != null and is_instance_valid(selected):
+		var saved_scale: Vector3 = selected.scale
+		selected.basis = Basis.IDENTITY
+		selected.scale = saved_scale
+		var kind: int = int(selected.get_meta("tool", 2))
+		if selected.has_meta("template"):
+			var tpl: Template = selected.get_meta("template") as Template
+			if kind == 1:
+				tpl.rock_yaw = 0.0
+			elif kind == 2:
+				tpl.wood_yaw = 0.0
+			elif kind == 3:
+				tpl.plant_yaw = 0.0
+		if kind == 1:
+			sand_dirty = true
+		gizmo.attach(_gizmo_pivot_for(selected))
+		_update_transform_readout()
+		_update_status("物件旋转已归零")
+
+func handle_viewport_release() -> void:
+	if gizmo and gizmo.is_dragging():
+		gizmo.end_drag()
+		_update_transform_readout()
+	drag_ready = false
+
+func handle_key(event: InputEventKey) -> bool:
+	if not active:
+		return false
+	var kc := event.keycode
+	if kc == KEY_Q:
+		set_gizmo_mode(TransformGizmo.Mode.BOTH)
+		return true
+	elif kc == KEY_W:
+		set_gizmo_mode(TransformGizmo.Mode.TRANSLATE)
+		return true
+	elif kc == KEY_E:
+		set_gizmo_mode(TransformGizmo.Mode.ROTATE)
+		return true
+	elif kc == KEY_S:
+		set_gizmo_mode(TransformGizmo.Mode.SCALE)
+		return true
+	elif (kc == KEY_BRACKETLEFT or kc == KEY_MINUS) and (ghost_staged or selected != null):
+		_scale_active_by(0.9)
+		return true
+	elif (kc == KEY_BRACKETRIGHT or kc == KEY_EQUAL) and (ghost_staged or selected != null):
+		_scale_active_by(1.1)
+		return true
+	elif (kc == KEY_ENTER or kc == KEY_KP_ENTER) and ghost_staged:
+		confirm_staged_placement()
+		return true
+	elif kc == KEY_ESCAPE:
+		if ghost_staged:
+			_cancel_staged_placement(true)
+			_update_status("已取消本次虚影定位")
+			return true
+		elif selected != null:
+			_highlight(null)
+			return true
+	elif kc == KEY_DELETE and selected != null:
+		_delete_object()
+		return true
+	return false
+
 func update_cursor_preview(camera: Camera3D, screen_pos: Vector2) -> void:
-	if not active or current_tool==5:
+	if not active:
 		brush_ring_mi.visible = false
 		ghost_root.visible = false
+		if ghost_anchor_mi:
+			ghost_anchor_mi.visible = false
+		if gizmo:
+			gizmo.detach()
+		return
+	if gizmo and gizmo.visible and not gizmo.is_dragging():
+		gizmo.update_hover(camera, screen_pos)
+	if current_tool == 5:
+		brush_ring_mi.visible = false
+		ghost_root.visible = false
+		if ghost_anchor_mi:
+			ghost_anchor_mi.visible = false
+		if selected != null and is_instance_valid(selected):
+			gizmo.attach(_gizmo_pivot_for(selected))
+			gizmo.update_scale(camera)
+		else:
+			gizmo.detach()
+		return
+	if current_tool in [1, 2, 3] and ghost_staged:
+		brush_ring_mi.visible = false
+		ghost_root.visible = true
+		_update_ghost_anchor()
+		gizmo.attach(_gizmo_pivot_for(ghost_root))
+		gizmo.update_scale(camera)
 		return
 	var hit = _raycast_sand_surface(camera, screen_pos)
 	if hit == null:
 		brush_ring_mi.visible = false
 		ghost_root.visible = false
+		if ghost_anchor_mi:
+			ghost_anchor_mi.visible = false
+		if gizmo:
+			gizmo.detach()
 		has_cursor_hit = false
 		return
 	var hp: Vector3 = hit
 	last_cursor_hit = hp
 	has_cursor_hit = true
-	if current_tool in [0,4]:
+	if current_tool in [0, 4]:
 		brush_ring_mi.visible = true
 		ghost_root.visible = false
+		if ghost_anchor_mi:
+			ghost_anchor_mi.visible = false
+		if gizmo:
+			gizmo.detach()
 		_update_brush_ring(hp)
 	else:
 		brush_ring_mi.visible = false
@@ -742,27 +1211,71 @@ func update_cursor_preview(camera: Camera3D, screen_pos: Vector2) -> void:
 		ghost_root.position = hp
 		if current_tool == 1:
 			ghost_root.position.y = _stone_height(hp)
+		_update_ghost_anchor()
+		gizmo.attach(_gizmo_pivot_for(ghost_root))
+		gizmo.update_scale(camera)
 
 func handle_viewport_click(camera: Camera3D, screen_pos: Vector2, is_drag: bool, dt: float) -> bool:
 	if not active:
 		return false
+	# 1. Active gizmo drag takes highest priority
+	if is_drag and gizmo and gizmo.is_dragging():
+		var snap := Input.is_key_pressed(KEY_CTRL)
+		var res := gizmo.update_drag(camera, screen_pos, snap)
+		if bool(res.get("ok", false)):
+			if ghost_staged:
+				var np: Vector3 = res["pos"]
+				np.x = clampf(np.x, -sand.sand_w * 0.5, sand.sand_w * 0.5)
+				np.z = clampf(np.z, -sand.sand_d * 0.5, sand.sand_d * 0.5)
+				np.y = clampf(np.y, 0.01, maxf(0.5, tank_h))
+				ghost_root.position = np
+				ghost_root.basis = (res["basis"] as Basis).orthonormalized()
+				ghost_root.scale = res.get("scale", ghost_root.scale)
+				if String(res.get("axis", "")) == "Y" and String(res.get("kind", "")) == "move":
+					ghost_manual_y = true
+				_update_ghost_anchor()
+				gizmo.attach(_gizmo_pivot_for(ghost_root))
+				_update_transform_readout()
+				var rkind: String = String(res.get("kind", ""))
+				if rkind == "rotate":
+					_update_status("虚影旋转 %s 轴 · %.0f°（Enter 确认，Ctrl 吸附）" % [String(res["axis"]), float(res["delta_scalar"])])
+				elif rkind == "scale":
+					_update_status("虚影缩放 %s · %.2f×（Shift 等比，Enter 确认）" % [String(res["axis"]), float(res["delta_scalar"])])
+				else:
+					_update_status("虚影移动 %s 轴 · %.2f m（Enter 确认，Ctrl 吸附）" % [String(res["axis"]), float(res["delta_scalar"])])
+			elif selected != null:
+				_apply_gizmo_to_selected(res)
+		return true
+
 	if not is_drag:
-		drag_ready=false
-		if current_tool in [1,2,3,5]:
-			var picked := _pick(camera,screen_pos)
-			if picked or current_tool==5:
-				if current_tool!=5: _select_tool(5)
+		drag_ready = false
+		# 2. Check gizmo handle click first (when staged ghost or selected object exists)
+		if gizmo and gizmo.visible and (ghost_staged or selected != null):
+			var h := gizmo.pick_handle(camera, screen_pos)
+			if h != TransformGizmo.Handle.NONE:
+				var target: Node3D = ghost_root if ghost_staged else selected
+				gizmo.begin_drag(h, camera, screen_pos, target.position, target.basis, _gizmo_pivot_for(target), target.scale)
+				return true
+		if current_tool in [1, 2, 3, 5] and not ghost_staged:
+			var picked := _pick(camera, screen_pos)
+			if picked or current_tool == 5:
+				if current_tool != 5:
+					_select_tool(5)
 				_highlight(picked)
 				if picked:
-					var point = drag_plane.intersects_ray(camera.project_ray_origin(screen_pos),camera.project_ray_normal(screen_pos))
-					if point!=null:
-						drag_delta=picked.position-point
-						drag_ready=true
+					var point = drag_plane.intersects_ray(camera.project_ray_origin(screen_pos), camera.project_ray_normal(screen_pos))
+					if point != null:
+						drag_delta = picked.position - point
+						drag_ready = true
 				return true
-	if current_tool==5:
+	if current_tool == 5:
 		if is_drag and selected and drag_ready:
-			var point = drag_plane.intersects_ray(camera.project_ray_origin(screen_pos),camera.project_ray_normal(screen_pos))
-			if point!=null: _move_selected(point+drag_delta)
+			var point = drag_plane.intersects_ray(camera.project_ray_origin(screen_pos), camera.project_ray_normal(screen_pos))
+			if point != null:
+				_move_selected(point + drag_delta)
+				if gizmo:
+					gizmo.attach(_gizmo_pivot_for(selected))
+				_update_transform_readout()
 		return true
 	var hit = _raycast_sand_surface(camera, screen_pos)
 	if hit == null:
@@ -778,14 +1291,12 @@ func handle_viewport_click(camera: Camera3D, screen_pos: Vector2, is_drag: bool,
 	elif not is_drag:
 		if current_tool == 4:
 			brush_ring_mi.hide()
-			if not burrow.start(Vector2(hp.x,hp.z)):
+			if not burrow.start(Vector2(hp.x, hp.z)):
 				_update_status("请选择远离石头和缸边的空砂面")
 			return true
-		if current_tool in [1, 2]:
-			_place_template(hp)
-		elif current_tool == 3:
-			_spawn_plant_asset(hp)
-		return true
+		if current_tool in [1, 2, 3]:
+			_stage_ghost_at(hp)
+			return true
 	return false
 
 func _undo_last() -> void:
@@ -881,7 +1392,11 @@ func _highlight(item: Node3D) -> void:
 	drag_ready=false
 	selection_actions.visible=item!=null
 	_relist()
-	if not item: return
+	if not item:
+		if gizmo and not ghost_staged:
+			gizmo.detach()
+		_update_gizmo_ui()
+		return
 	for i in 2:
 		selection_actions.get_child(0).get_child(i).visible=item.has_meta("template")
 	var tint := StandardMaterial3D.new()
@@ -890,7 +1405,12 @@ func _highlight(item: Node3D) -> void:
 	tint.albedo_color=Color(.16,1.,.79,.37)
 	tint.cull_mode=BaseMaterial3D.CULL_DISABLED
 	for mi in _meshes(item): mi.material_overlay=tint
-	_update_status("已选中 · 拖动移动，顶部保存资产" if item.has_meta("template") else "组合预设可整体拖动或删除")
+	if gizmo:
+		gizmo.attach(_gizmo_pivot_for(item))
+		if world and world.get("camera") != null:
+			gizmo.update_scale(world.camera)
+	_update_gizmo_ui()
+	_update_status("已选中 · 拖动红/绿/蓝轴移动或旋转，或直接拖动物件" if item.has_meta("template") else "组合预设可拖动轴微调或整体删除")
 
 func _move_selected(pos: Vector3) -> void:
 	var anchor: Vector3=selected.get_meta("anchor",Vector3.ZERO)
@@ -1011,6 +1531,7 @@ func demo_burrow() -> void:
 	_update_status("前景空间不足，请点击一处空砂面")
 
 func _select_tool(index: int) -> void:
+	_cancel_staged_placement(true)
 	if selected: _highlight(null)
 	summary.visible = index in [1, 2]
 	current_tool = index
@@ -1020,22 +1541,30 @@ func _select_tool(index: int) -> void:
 		tool_buttons[k].set_pressed_no_signal(k == index)
 	brush_ring_mi.hide()
 	ghost_root.hide()
+	if ghost_anchor_mi:
+		ghost_anchor_mi.hide()
+	if gizmo:
+		gizmo.detach()
 	_rebuild_ghost_mesh()
 	if index in [1, 2]:
 		summary.text = "%s   #%04d   ·   %d°" % ["青龙石" if index == 1 else "盆景沉木", template.seed_for(index), roundi(rad_to_deg(template.yaw(index)))]
-	_update_status("左键放置 · 右键拖动旋转视角" if index else "左键雕刻 · 右键旋转视角")
+	_update_status("移动鼠标预览 · 点击砂面锁定虚影并用坐标轴微调" if index in [1, 2, 3] else "左键雕刻 · 右键旋转视角")
 	if index == 4:
 		_update_status("点击空砂面卧沙 · 按 B 起身")
 	if index==5:
 		_relist()
 		tool_scroll.scroll_vertical=0
-		_update_status("拖动预设或已放置物件，也可从列表选择")
+		_update_status("点击物件选中并用坐标轴移动/旋转，也可从列表选择")
 
 func open_generator(index: int) -> void:
 	if generator.visible:
 		return
 	ui_panel.hide()
 	ghost_root.hide()
+	if ghost_anchor_mi:
+		ghost_anchor_mi.hide()
+	if gizmo:
+		gizmo.detach()
 	brush_ring_mi.hide()
 	generator.back_button.text = "‹  返回造景" if active else "‹  返回鱼缸"
 	generator.replacing=editing!=null
@@ -1079,7 +1608,8 @@ func _build_ui(canvas: CanvasLayer) -> void:
 	generator._label(bar, "造景编辑", 21).size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	generator.plants=PLANT_ASSETS
 	styles.add_button(bar,generator)
-	generator._button(bar,"保存资产",_save_object,true)
+	save_tank_btn = generator._button(bar, "保存鱼缸", func() -> void: save_requested.emit(), true)
+	generator._button(bar,"保存资产",_save_object)
 	generator._button(bar,"我的资产",func():
 		open_generator(2 if current_tool==2 else 1)
 		generator.library.open(false)
@@ -1120,13 +1650,29 @@ func _build_ui(canvas: CanvasLayer) -> void:
 		elif idx == 1: restore_default_scene()
 		else: start_tidal_tank_scene()
 	)
-	var b_rst := Button.new(); b_rst.text = "重置当前"
+	erow.add_child(tank_choice)
+	var tank_btns := HBoxContainer.new()
+	tank_btns.add_theme_constant_override("separation", 6)
+	v.add_child(tank_btns)
+	var b_rst := Button.new(); b_rst.text = "重置当前"; b_rst.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	b_rst.pressed.connect(func():
 		if tank_choice.selected == 1: restore_default_scene()
 		elif tank_choice.selected == 2: start_tidal_tank_scene()
 		else: start_blank_empty_scene()
 	)
-	erow.add_child(tank_choice); erow.add_child(b_rst)
+	tank_btns.add_child(b_rst)
+	load_save_btn = Button.new(); load_save_btn.text = "读取存档"; load_save_btn.disabled = true; load_save_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	load_save_btn.pressed.connect(func() -> void: load_requested.emit())
+	tank_btns.add_child(load_save_btn)
+
+	var stock_btns := HBoxContainer.new()
+	stock_btns.add_theme_constant_override("separation", 6)
+	v.add_child(stock_btns)
+	var b_clear_bio := Button.new(); b_clear_bio.text = "清空生物"; b_clear_bio.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	b_clear_bio.pressed.connect(func() -> void: clear_livestock_requested.emit())
+	var b_def_bio := Button.new(); b_def_bio.text = "放入默认生物"; b_def_bio.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	b_def_bio.pressed.connect(func() -> void: default_livestock_requested.emit())
+	stock_btns.add_child(b_clear_bio); stock_btns.add_child(b_def_bio)
 
 	generator._label(v, "过滤器选择", 13)
 	filter_choice = OptionButton.new()
@@ -1222,6 +1768,73 @@ func _build_ui(canvas: CanvasLayer) -> void:
 	generator._button(actions_row,"删除",_delete_object)
 	selection_actions.hide()
 	selection_panel.hide()
+
+	# Shared Blender-style 3D Gizmo Control Panel (visible while ghost staged or object selected)
+	gizmo_panel = VBoxContainer.new()
+	gizmo_panel.add_theme_constant_override("separation", 6)
+	gizmo_panel.visible = false
+	v.add_child(gizmo_panel)
+	v.move_child(gizmo_panel, 2)
+
+	stage_actions_row = HBoxContainer.new()
+	stage_actions_row.add_theme_constant_override("separation", 6)
+	stage_actions_row.visible = false
+	gizmo_panel.add_child(stage_actions_row)
+	var confirm_btn := generator._button(stage_actions_row, "✓ 确认放置  Enter", confirm_staged_placement, true)
+	confirm_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var cancel_btn := generator._button(stage_actions_row, "取消  Esc", func() -> void: _cancel_staged_placement(true); _update_status("已取消本次虚影定位"))
+	cancel_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+
+	var mode_row := GridContainer.new()
+	mode_row.columns = 2
+	mode_row.add_theme_constant_override("h_separation", 6)
+	mode_row.add_theme_constant_override("v_separation", 4)
+	gizmo_panel.add_child(mode_row)
+	var m_labels := ["全部 Q", "移动 W", "旋转 E", "缩放 S"]
+	gizmo_mode_btns.clear()
+	for mi in range(4):
+		var mb := Button.new()
+		mb.text = m_labels[mi]
+		mb.toggle_mode = true
+		mb.focus_mode = Control.FOCUS_NONE
+		mb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var mid := mi
+		mb.pressed.connect(func() -> void: set_gizmo_mode(mid))
+		mode_row.add_child(mb)
+		gizmo_mode_btns.append(mb)
+	gizmo_mode_btns[0].set_pressed_no_signal(true)
+
+	var scale_row := HBoxContainer.new()
+	scale_row.add_theme_constant_override("separation", 6)
+	gizmo_panel.add_child(scale_row)
+	gizmo_scale_lbl = Label.new()
+	gizmo_scale_lbl.text = "等比缩放  1.00×"
+	gizmo_scale_lbl.add_theme_font_size_override("font_size", 12)
+	gizmo_scale_lbl.custom_minimum_size.x = 96
+	scale_row.add_child(gizmo_scale_lbl)
+	gizmo_scale_slider = HSlider.new()
+	gizmo_scale_slider.min_value = 0.25
+	gizmo_scale_slider.max_value = 3.0
+	gizmo_scale_slider.step = 0.05
+	gizmo_scale_slider.value = 1.0
+	gizmo_scale_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	gizmo_scale_slider.value_changed.connect(func(val: float) -> void: _apply_uniform_scale_to_active(val))
+	scale_row.add_child(gizmo_scale_slider)
+
+	var quick_row := HBoxContainer.new()
+	quick_row.add_theme_constant_override("separation", 4)
+	gizmo_panel.add_child(quick_row)
+	var snap_btn := generator._button(quick_row, "贴砂", _snap_active_to_sand)
+	snap_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var rst_btn := generator._button(quick_row, "归零旋转", _reset_active_rotation)
+	rst_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var rsts_btn := generator._button(quick_row, "归零缩放", _reset_active_scale)
+	rsts_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+
+	transform_readout = Label.new()
+	transform_readout.add_theme_font_size_override("font_size", 12)
+	transform_readout.add_theme_color_override("font_color", Color(0.76, 0.94, 0.98))
+	gizmo_panel.add_child(transform_readout)
 	v.add_child(ray_options)
 	v.move_child(ray_options,3)
 	ray_options.hide()
@@ -1313,7 +1926,16 @@ func _build_ui(canvas: CanvasLayer) -> void:
 	sub_plant.add_child(opt)
 	var psl := Label.new(); psl.text = "植物缩放"; psl.add_theme_font_size_override("font_size", 13)
 	var sl_ps := plant_slider; sl_ps.min_value = .3; sl_ps.max_value = 2.5; sl_ps.step = 0.05; sl_ps.value = plant_scale
-	sl_ps.value_changed.connect(func(val): plant_scale = val; _rebuild_ghost_mesh())
+	sl_ps.value_changed.connect(func(val):
+		plant_scale = val
+		if ghost_staged and current_tool == 3:
+			ghost_root.scale = Vector3.ONE * val
+			_update_ghost_anchor()
+			gizmo.attach(_gizmo_pivot_for(ghost_root))
+			_update_transform_readout()
+		else:
+			_rebuild_ghost_mesh()
+	)
 	sub_plant.add_child(psl); sub_plant.add_child(sl_ps)
 
 	# Bottom Undo / Clear / Assemble CTA

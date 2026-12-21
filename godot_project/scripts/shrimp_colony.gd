@@ -107,7 +107,7 @@ var _material_water_y: float = NAN
 # 公共接口 · Public API
 # =============================================================================
 
-func setup(world: Node3D, shader_caustics: Shader, detailed: bool = true) -> void:
+func setup(world: Node3D, shader_caustics: Shader, detailed: bool = true, spawn_default: bool = true) -> void:
 	_material_water_y = NAN
 	_shader_caustics = shader_caustics
 	_clear_colony()
@@ -125,17 +125,30 @@ func setup(world: Node3D, shader_caustics: Shader, detailed: bool = true) -> voi
 
 	_sync_material_water_level(world.habitat.water_y)
 
+	if spawn_default:
+		spawn_defaults(world)
+
+	_initialized = true
+	visible = true
+
+
+func spawn_defaults(world: Node3D) -> void:
 	var varieties: Array[String] = [
 		"cherry_shrimp", "crystal_shrimp", "blue_bolt_shrimp",
 		"cherry_shrimp", "crystal_shrimp", "blue_bolt_shrimp",
 		"cherry_shrimp", "crystal_shrimp", "blue_bolt_shrimp",
 	]
-
 	for i: int in range(COLONY_COUNT):
 		add_shrimp(varieties[i], world, null)
 
+
+func clear_all() -> void:
+	for s: Dictionary in _shrimps:
+		var root: Node3D = s.get("root") as Node3D
+		if is_instance_valid(root):
+			root.queue_free()
+	_shrimps.clear()
 	_initialized = true
-	visible = true
 
 
 func set_detailed(value: bool) -> void:
@@ -171,6 +184,22 @@ func count_species(variety_id: String) -> int:
 		if String(s.get("variety", "")) == variety_id:
 			n += 1
 	return n
+
+
+func remove_species(variety_id: String, count: int) -> int:
+	if count <= 0:
+		return 0
+	var removed: int = 0
+	for i: int in range(_shrimps.size() - 1, -1, -1):
+		if String(_shrimps[i].get("variety", "")) == variety_id:
+			var root: Node3D = _shrimps[i].get("root") as Node3D
+			if is_instance_valid(root):
+				root.queue_free()
+			_shrimps.remove_at(i)
+			removed += 1
+			if removed >= count:
+				break
+	return removed
 
 
 func add_shrimp(variety_id: String, world: Node3D, pos: Variant = null) -> bool:

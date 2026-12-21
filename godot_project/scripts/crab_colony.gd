@@ -101,14 +101,27 @@ class _SurfBuf:
 # 公共生命周期与展台 / 投放接口
 # -----------------------------------------------------------------------------
 
-func setup(world: Node3D, shader_caustics: Shader, detailed: bool = true) -> void:
+func setup(world: Node3D, shader_caustics: Shader, detailed: bool = true, spawn_default: bool = true) -> void:
 	_material_water_y = NAN
 	_shader_caustics = shader_caustics
 	_detailed = detailed
 	_rng.seed = 202644
 	_clear_colony()
+	if spawn_default:
+		spawn_defaults(world)
+	else:
+		_initialized_layout = true
+		_last_is_tidal = world.habitat.tidal
+
+
+func spawn_defaults(world: Node3D) -> void:
 	_build_colony()
 	_place_initial_positions(world)
+
+
+func clear_all() -> void:
+	_clear_colony()
+	_initialized_layout = true
 
 
 func set_detailed(value: bool) -> void:
@@ -133,6 +146,30 @@ func count_species(species_id: String) -> int:
 		if String(crab.get("species", "")) == species_id:
 			n += 1
 	return n
+
+
+func remove_species(species_id: String, count: int) -> int:
+	if count <= 0:
+		return 0
+	var removed: int = 0
+	for i: int in range(_crabs.size() - 1, -1, -1):
+		if String(_crabs[i].get("species", "")) == species_id:
+			var root: Node3D = _crabs[i].get("root") as Node3D
+			if is_instance_valid(root):
+				for mi in root.find_children("*", "MeshInstance3D", true, false):
+					if mi is MeshInstance3D:
+						if mi.material_override is ShaderMaterial:
+							_caustic_mats.erase(mi.material_override)
+						for s in mi.get_surface_override_material_count():
+							var sm: Material = mi.get_surface_override_material(s)
+							if sm is ShaderMaterial:
+								_caustic_mats.erase(sm)
+				root.queue_free()
+			_crabs.remove_at(i)
+			removed += 1
+			if removed >= count:
+				break
+	return removed
 
 
 func add_crab(species_id: String, world: Node3D, pos: Variant = null) -> bool:
@@ -162,6 +199,8 @@ func add_crab(species_id: String, world: Node3D, pos: Variant = null) -> bool:
 	crab["state_t"] = _rng.randf_range(1.6, 3.0)
 	crab["target_xz"] = _pick_target_xz(world, crab, is_tidal, false, drop_x, half_x, half_z)
 	_crabs.append(crab)
+	_initialized_layout = true
+	_last_is_tidal = is_tidal
 	_apply_crab_transform(crab, world, 0.0)
 	_animate_crab_parts(crab, 0.0)
 	return true

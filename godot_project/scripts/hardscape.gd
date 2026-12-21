@@ -116,21 +116,57 @@ func segment_clear(a: Vector3, b: Vector3, radius: float, step_len := 0.05) -> b
 
 func slide(dt: float, pos: Vector3, motion: Vector3, radius: float, floor_only := false) -> Vector3:
 	if bins.is_empty(): return pos + motion
-	var correction := push(pos+motion,radius,floor_only)
-	if correction.is_zero_approx(): return pos + motion
-	# Limit recovery when a user moves scenery onto an animal.
-	var candidate := pos + motion + correction.limit_length(motion.length()+dt*0.10)
-	# A second wall may occupy the first wall's projected escape point.
-	if not push(candidate,radius-0.0001,floor_only).is_zero_approx():
-		var old := push(pos,radius-0.0001,floor_only)
-		if old.is_zero_approx(): return pos
-		# Already enclosed after a scene change. Seek the nearest open lane
-		# instead of bouncing back and forth between two opposing faces.
-		var step := motion.length()+dt*0.10
-		for i in range(1,15):
-			for axis: Vector3 in [Vector3.RIGHT,Vector3.LEFT,Vector3.BACK,Vector3.FORWARD,Vector3.UP,Vector3.DOWN]:
-				if floor_only and axis.y != 0: continue
-				if push(pos+axis*(i*0.045),radius,floor_only).is_zero_approx():
-					return pos + axis * step
-		return pos + old.limit_length(step)
-	return candidate
+	var hit := push(pos + motion, radius, floor_only)
+	if hit.is_zero_approx(): return pos + motion
+	var motion_len := motion.length()
+	var max_step := motion_len + dt * 0.14
+	# 1. Multi-pass depenetration handles voxel staircase corners where two AABBs meet.
+	var cand := pos + motion
+	for _iter in 4:
+		var corr := push(cand, radius, floor_only)
+		if corr.is_zero_approx():
+			break
+		cand += corr
+		var d := cand - pos
+		if d.length() > max_step:
+			cand = pos + d.normalized() * max_step
+	if push(cand, radius - 0.0005, floor_only).is_zero_approx():
+		return cand
+	# 2. Explicit tangential slide along the primary obstacle normal.
+	var n := hit.normalized()
+	var tan_m := motion - n * minf(0.0, motion.dot(n))
+	var horiz_l := Vector3(-n.z, 0.0, n.x)
+	if horiz_l.length_squared() < 1e-6:
+		horiz_l = Vector3.RIGHT
+	else:
+		horiz_l = horiz_l.normalized()
+	var horiz_r := -horiz_l
+	var first_h := horiz_l if horiz_l.dot(motion) >= horiz_r.dot(motion) else horiz_r
+	var second_h := horiz_r if first_h == horiz_l else horiz_l
+	var candidates: Array[Vector3] = [tan_m + n * 0.004, first_h * motion_len, second_h * motion_len]
+	if not floor_only:
+		candidates.append(Vector3.UP * motion_len)
+	for cm: Vector3 in candidates:
+		if cm.length_squared() < 1e-8:
+			continue
+		var c := pos + cm
+		for _iter in 3:
+			var cp := push(c, radius, floor_only)
+			if cp.is_zero_approx():
+				break
+			c += cp
+		var cd := c - pos
+		if cd.length() > max_step:
+			c = pos + cd.normalized() * max_step
+		if push(c, radius - 0.0005, floor_only).is_zero_approx() and (c - pos).length() > motion_len * 0.15:
+			return c
+	# 3. Already enclosed after a scene change. Seek the nearest open lane
+	# instead of bouncing back and forth between two opposing faces.
+	var old := push(pos, radius - 0.0005, floor_only)
+	if old.is_zero_approx(): return pos
+	for i in range(1, 15):
+		for axis: Vector3 in [Vector3.RIGHT, Vector3.LEFT, Vector3.BACK, Vector3.FORWARD, Vector3.UP, Vector3.DOWN]:
+			if floor_only and axis.y != 0: continue
+			if push(pos + axis * (i * 0.045), radius, floor_only).is_zero_approx():
+				return pos + axis * max_step
+	return pos + old.limit_length(max_step)

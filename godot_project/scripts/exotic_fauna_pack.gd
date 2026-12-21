@@ -96,7 +96,7 @@ var _mat_starfish: Material = null
 # 公共生命周期与展台 / 投放接口
 # =============================================================================
 
-func setup(world: Node3D, shader_caustics: Shader, detailed: bool = true) -> void:
+func setup(world: Node3D, shader_caustics: Shader, detailed: bool = true, spawn_default: bool = true) -> void:
 	_material_water_y = NAN
 	_world = world
 	_shader_caustics = shader_caustics
@@ -107,6 +107,14 @@ func setup(world: Node3D, shader_caustics: Shader, detailed: bool = true) -> voi
 	_build_materials()
 	_ensure_meshes(_detailed)
 
+	if spawn_default:
+		spawn_defaults(world)
+
+	_initialized = true
+	set_edit_mode(_edit_mode)
+
+
+func spawn_defaults(world: Node3D) -> void:
 	# 默认群落：3 只月光水母 + 2 只六角恐龙 + 2 只朱红海星
 	for _i: int in range(3):
 		add_creature("moon_jelly", world, null)
@@ -115,8 +123,12 @@ func setup(world: Node3D, shader_caustics: Shader, detailed: bool = true) -> voi
 	for _k: int in range(2):
 		add_creature("reef_starfish", world, null)
 
+
+func clear_all() -> void:
+	for child: Node in get_children():
+		child.queue_free()
+	_creatures.clear()
 	_initialized = true
-	set_edit_mode(_edit_mode)
 
 
 func set_detailed(value: bool) -> void:
@@ -143,6 +155,22 @@ func count_species(id: String) -> int:
 		if String(c.get("species", "")) == id:
 			n += 1
 	return n
+
+
+func remove_species(id: String, count: int) -> int:
+	if count <= 0:
+		return 0
+	var removed: int = 0
+	for i: int in range(_creatures.size() - 1, -1, -1):
+		if String(_creatures[i].get("species", "")) == id:
+			var root: Node3D = _creatures[i].get("root") as Node3D
+			if is_instance_valid(root):
+				root.queue_free()
+			_creatures.remove_at(i)
+			removed += 1
+			if removed >= count:
+				break
+	return removed
 
 
 func add_creature(id: String, world: Node3D, pos: Variant = null) -> bool:
