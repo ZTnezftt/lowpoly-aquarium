@@ -10,7 +10,7 @@ const CRITTER_GROUPS := {
 	"cherry_shrimp":"shrimp", "crystal_shrimp":"shrimp", "blue_bolt_shrimp":"shrimp",
 	"fiddler_crab":"crab", "vampire_crab":"crab", "pom_pom_crab":"crab",
 	"nerite_snail":"snail", "mystery_snail":"snail", "assassin_snail":"snail", "pleco":"snail",
-	"moon_jelly":"exotic", "axolotl":"exotic", "reef_starfish":"exotic",
+	"moon_jelly":"exotic", "axolotl":"exotic", "reef_starfish":"exotic", "garden_eel":"exotic",
 }
 const CRITTER_LIMITS := {"moon_jelly":6, "axolotl":4, "reef_starfish":6}
 

@@ -1,36 +1,38 @@
 extends RefCounted
 
+const Hardscape = preload("res://scripts/hardscape.gd")
 const Habitat = preload("res://scripts/ai/habitat.gd")
 
 enum State { CRUISE, FORAGE, REST, EVADE }
 
+const T_SCHOOLING := 1 << 0
 const T_REEF_TETHER := 1 << 1
 const T_CURRENT_SURF := 1 << 6
-const SEP_CELL := 0.36
 
+var hardscape: Hardscape
 var env: Habitat
 var is_tidal: bool
 var water_y: float
 var tank_hx: float
 var tank_hz: float
 
-# One instance per FishAI. Only bounds are shared across the current step.
-func begin_step(habitat: Habitat) -> void:
+# Keep the current tank's collision index and bounds for this step.
+func begin_step(habitat: Habitat, obstacles: Hardscape) -> void:
+	hardscape = obstacles
 	env = habitat
 	is_tidal = env.tidal
 	water_y = env.water_y
 	tank_hx = env.half_x
 	tank_hz = env.half_z
 
-static func _ray_penalty(hardscape, origin: Vector3, dir: Vector3, radius: float) -> float:
+func _ray_penalty(origin: Vector3, dir: Vector3, radius: float) -> float:
 	var pen := float(hardscape.push(origin + dir * 0.08, radius + 0.03).length()) * 2.5
 	pen += float(hardscape.push(origin + dir * 0.17, radius + 0.03).length()) * 1.5
 	pen += float(hardscape.push(origin + dir * 0.26, radius + 0.03).length())
 	return pen
 
-func advance(world: Node3D, f: Dictionary, idx: int, positions: PackedVector3Array, sep_grid: Dictionary,
-		tmask: int, steer: Vector3, spd: float, turn_resp: float, local_sand_y: float, dt: float,
-		refresh_sep: bool = true) -> void:
+func advance(world: Node3D, f: Dictionary, idx: int,
+		tmask: int, steer: Vector3, spd: float, turn_resp: float, local_sand_y: float, dt: float) -> void:
 	var drop_x := Habitat.DROP_X
 	var shelf_y := Habitat.SHELF_Y
 	var pos: Vector3 = f.pos
@@ -38,60 +40,6 @@ func advance(world: Node3D, f: Dictionary, idx: int, positions: PackedVector3Arr
 	var max_bank: float = float(f["max_bank"])
 	var territorial: bool = (tmask & T_REEF_TETHER) != 0
 	var current_surf: bool = (tmask & T_CURRENT_SURF) != 0
-	# --- 5. 通用分离力（精确 AABB 整型空间哈希 + 大鱼群交错帧缓存） ---
-	if refresh_sep or not f.has("sep_steer"):
-		var sep_r: float = float(f["sep_r"])
-		var sep_r_sq: float = float(f["sep_r_sq"])
-		var sep_w: float = float(f["sep_w"])
-		var sep := Vector3.ZERO
-		if not sep_grid.is_empty():
-			var x0 := int(floor((pos.x - sep_r) / SEP_CELL)) + 64
-			var x1 := int(floor((pos.x + sep_r) / SEP_CELL)) + 64
-			var y0 := int(floor((pos.y - sep_r) / SEP_CELL)) + 64
-			var y1 := int(floor((pos.y + sep_r) / SEP_CELL)) + 64
-			var z0 := int(floor((pos.z - sep_r) / SEP_CELL)) + 64
-			var z1 := int(floor((pos.z + sep_r) / SEP_CELL)) + 64
-			var sep_cnt := 0
-			for cx in range(x0, x1 + 1):
-				if sep_cnt >= 14: break
-				var kx := cx << 14
-				for cy in range(y0, y1 + 1):
-					if sep_cnt >= 14: break
-					var kxy := kx | (cy << 7)
-					for cz in range(z0, z1 + 1):
-						var bucket = sep_grid.get(kxy | cz)
-						if bucket == null: continue
-						for j: int in bucket:
-							if j == idx: continue
-							var diff := pos - positions[j]
-							var d_sq := diff.length_squared()
-							if d_sq < sep_r_sq:
-								if d_sq > 0.000001:
-									var d := sqrt(d_sq)
-									sep += (diff / d) * (sep_r - d) * sep_w
-								else:
-									var ang := float((idx * 137 + j * 53) % 360) * 0.0174533
-									sep += Vector3(cos(ang), 0.15, sin(ang)) * (sep_r * sep_w)
-								sep_cnt += 1
-								if sep_cnt >= 14: break
-						if sep_cnt >= 14: break
-		else:
-			for j in positions.size():
-				if j == idx: continue
-				var diff := pos - positions[j]
-				var d_sq := diff.length_squared()
-				if d_sq < sep_r_sq:
-					if d_sq > 0.000001:
-						var d := sqrt(d_sq)
-						sep += (diff / d) * (sep_r - d) * sep_w
-					else:
-						var ang := float((idx * 137 + j * 53) % 360) * 0.0174533
-						sep += Vector3(cos(ang), 0.15, sin(ang)) * (sep_r * sep_w)
-		var sep_clamped := sep.limit_length(3.8)
-		f["sep_steer"] = sep_clamped
-		steer += sep_clamped
-	else:
-		steer += f["sep_steer"] as Vector3
 
 	# --- 6. 水流耦合（含动态 S 型逆流冲浪与切流绕游，避免死锁顶流） ---
 	var current: Vector3 = env.current(pos)
@@ -120,12 +68,14 @@ func advance(world: Node3D, f: Dictionary, idx: int, positions: PackedVector3Arr
 	var margin := 0.22
 	if not is_tidal:
 		# Look ahead before reaching the glass, including sideways drift.
-		var ahead := pos + (vel + drift) * 0.56
+		# Leave room for the outside of a turning school.
+		var schooling := (tmask & T_SCHOOLING) != 0
+		var ahead := pos + (vel + drift) * (0.66 if schooling else 0.56)
 		var inner := Vector3(tank_hx-0.18,water_y-0.13,tank_hz-0.18)
 		var hi_y := water_y - 0.13
 		var lo_y := minf(hi_y - 0.02, maxf(0.22, local_sand_y + 0.12))
 		var safe := ahead.clamp(Vector3(-inner.x, lo_y, -inner.z), Vector3(inner.x, hi_y, inner.z))
-		steer += (safe-ahead)*13.0
+		steer += (safe-ahead) * (22.0 if schooling else 13.0)
 	if pos.x < -tank_hx + margin: steer.x += (-tank_hx + margin - pos.x) * 8.0
 	if pos.x >  tank_hx - margin: steer.x -= (pos.x - (tank_hx - margin)) * 8.0
 	if pos.z < -tank_hz + margin: steer.z += (-tank_hz + margin - pos.z) * 8.0
@@ -148,10 +98,10 @@ func advance(world: Node3D, f: Dictionary, idx: int, positions: PackedVector3Arr
 	var flow_vel := vel + drift
 	var ahead_vec := flow_vel.limit_length(0.42) * 0.36
 	var avoidance := Vector3.ZERO
-	if not world.hardscape.bins.is_empty():
-		var p_near: Vector3 = world.hardscape.push(pos, radius + 0.045)
-		var p_mid: Vector3 = world.hardscape.push(pos + ahead_vec * 0.5, radius + 0.065)
-		var p_far: Vector3 = world.hardscape.push(pos + ahead_vec, radius + 0.085)
+	if not hardscape.bins.is_empty():
+		var p_near: Vector3 = hardscape.push(pos, radius + 0.045)
+		var p_mid: Vector3 = hardscape.push(pos + ahead_vec * 0.5, radius + 0.065)
+		var p_far: Vector3 = hardscape.push(pos + ahead_vec, radius + 0.085)
 		avoidance = p_near
 		if p_mid.length_squared() > avoidance.length_squared():
 			avoidance = p_mid
@@ -174,7 +124,7 @@ func advance(world: Node3D, f: Dictionary, idx: int, positions: PackedVector3Arr
 			var best_cand := left_t
 			var best_score := -INF
 			for cand: Vector3 in cands:
-				var sc: float = -_ray_penalty(world.hardscape, pos, cand, radius) * 18.0
+				var sc: float = -_ray_penalty(pos, cand, radius) * 18.0
 				if absf(pos.x + cand.x * 0.28) > tank_hx - 0.16 or absf(pos.z + cand.z * 0.28) > tank_hz - 0.16:
 					sc -= 3.0
 				sc += cand.dot(vel_dir) * 0.6
@@ -215,11 +165,11 @@ func advance(world: Node3D, f: Dictionary, idx: int, positions: PackedVector3Arr
 		motion.x = minf(motion.x,gap*(1.0-exp(-8.0*dt)))
 		vel.x = minf(vel.x,motion.x/maxf(dt,0.00001))
 	var prev_pos := pos
-	pos = world.hardscape.slide(dt, pos, motion, radius)
+	pos = hardscape.slide(dt, pos, motion, radius)
 	var moved := (pos - prev_pos).length()
 	var wanted := motion.length()
 	if wanted > 0.0004 and moved < wanted * 0.45:
-		var hit: Vector3 = world.hardscape.push(prev_pos + motion, radius + 0.02)
+		var hit: Vector3 = hardscape.push(prev_pos + motion, radius + 0.02)
 		if not hit.is_zero_approx() and not territorial:
 			var hn := hit.normalized()
 			if vel.dot(hn) < 0.0:
@@ -244,7 +194,7 @@ func advance(world: Node3D, f: Dictionary, idx: int, positions: PackedVector3Arr
 			var best_esc_score := -INF
 			for ec: Vector3 in esc_cands:
 				var esc_p := pos + ec * 0.26
-				var esc_sc: float = -_ray_penalty(world.hardscape, pos, ec, radius) * 20.0
+				var esc_sc: float = -_ray_penalty(pos, ec, radius) * 20.0
 				if absf(esc_p.x) > tank_hx - 0.14 or absf(esc_p.z) > tank_hz - 0.14:
 					esc_sc -= 3.0
 				if hit_n != Vector3.ZERO and ec.dot(hit_n) < -0.2:
@@ -270,6 +220,12 @@ func advance(world: Node3D, f: Dictionary, idx: int, positions: PackedVector3Arr
 		# The floor drops at the lip. Let a retreating fish descend
 		# continuously instead of snapping down to the new ceiling.
 		hard_max_y = maxf(hard_max_y,f.pos.y-0.62*dt)
+	elif is_tidal and f.ai_state == State.EVADE and pos.y > hard_max_y:
+		# A falling waterline can cut through a rock. Do not undo the
+		# collision slide every step while the fish clears its top.
+		var lowered := Vector3(pos.x, hard_max_y, pos.z)
+		if not hardscape.push(lowered, radius).is_zero_approx():
+			hard_max_y = pos.y
 	pos.y = clampf(pos.y, hard_min_y, hard_max_y)
 	f["pos"] = pos
 	f["vel"] = vel

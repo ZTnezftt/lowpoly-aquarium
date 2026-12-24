@@ -15,11 +15,11 @@ const INVERTEBRATES := {
 	"fiddler_crab":"招潮蟹", "vampire_crab":"吸血鬼蟹", "pom_pom_crab":"拳击蟹",
 	"nerite_snail":"斑马螺", "mystery_snail":"黄金苹果螺", "assassin_snail":"杀手螺"
 }
-const EXOTICS := {"moon_jelly":"月光水母", "axolotl":"六角恐龙", "reef_starfish":"朱红海星"}
+const EXOTICS := {"moon_jelly":"月光水母", "axolotl":"六角恐龙", "reef_starfish":"朱红海星", "garden_eel":"斑点花园鳗"}
 # Default stage pose per critter: [heading, tilt].
 const POSES := {
 	"crab":[-0.47,0.44], "shrimp":[-1.13,0.40], "snail":[-1.08,0.22],
-	"moon_jelly":[0.0,0.16], "axolotl":[-1.15,0.30], "reef_starfish":[0.0,0.92],
+	"moon_jelly":[0.0,0.16], "axolotl":[-1.15,0.30], "reef_starfish":[0.0,0.92], "garden_eel":[-0.28,0.19],
 }
 var styles := preload("res://scripts/model_styles.gd").new()
 var categories := {}

@@ -1,5 +1,7 @@
 extends Node3D
 
+const Eel = preload("res://scripts/garden_eel.gd")
+
 const Habitat = preload("res://scripts/ai/habitat.gd")
 
 # =============================================================================
@@ -144,6 +146,9 @@ func set_detailed(value: bool) -> void:
 
 
 func set_edit_mode(on: bool) -> void:
+	if _edit_mode and not on:
+		for c in _creatures:
+			if c.species == "garden_eel": c.erase("revision")
 	_edit_mode = on
 	visible = not on
 	_sync_water_level(-10.0 if on else _world.habitat.water_y if _world else 1.32)
@@ -174,7 +179,7 @@ func remove_species(id: String, count: int) -> int:
 
 
 func add_creature(id: String, world: Node3D, pos: Variant = null) -> bool:
-	if id not in ["moon_jelly", "axolotl", "reef_starfish"]:
+	if id not in ["moon_jelly", "axolotl", "reef_starfish", "garden_eel"]:
 		return false
 	if world != null:
 		_world = world
@@ -189,7 +194,11 @@ func add_creature(id: String, world: Node3D, pos: Variant = null) -> bool:
 	var idx: int = _creatures.size()
 
 	var spawn_pos: Vector3
-	if pos is Vector3:
+	if id == "garden_eel":
+		var site = Eel.site(world,_creatures,_rng,pos)
+		if site == null: return false
+		spawn_pos = site
+	elif pos is Vector3:
 		spawn_pos = pos as Vector3
 	else:
 		var x_max: float = (TIDAL_DROP_X - 0.28) if is_tidal else (half_x - 0.26)
@@ -223,12 +232,18 @@ func add_creature(id: String, world: Node3D, pos: Variant = null) -> bool:
 	rig["scale"] = _rng.randf_range(0.92, 1.08)
 
 	_creatures.append(rig)
-	_apply_creature_transform(rig, 0.0)
+	if id == "garden_eel":
+		rig.alert = 0.0
+		rig.drop = 0.04
+		rig.state_t = 0.0
+		Eel.step(world,rig,0.0,_creatures,_rng)
+	else:
+		_apply_creature_transform(rig, 0.0)
 	return true
 
 
 func build_preview(id: String, detailed: bool = true) -> Node3D:
-	if id not in ["moon_jelly", "axolotl", "reef_starfish"]:
+	if id not in ["moon_jelly", "axolotl", "reef_starfish", "garden_eel"]:
 		id = "moon_jelly"
 	_ensure_meshes(detailed)
 	var rig: Dictionary = _create_creature_rig(id, 0, false, detailed, true)
@@ -270,6 +285,8 @@ func animate_preview(root: Node3D, id: String, t: float) -> void:
 			var flick: float = sin(cycle * 24.0) * 0.24 if cycle < 0.42 else sin(t * 1.6) * 0.05
 			gill_l.rotation.y = flick
 			gill_r.rotation.y = -flick
+	elif id == "garden_eel":
+		Eel.pose(root,t,0.0,Vector3.ZERO)
 	else:
 		# 朱红海星：轻柔呼吸感起伏
 		var breathe: float = 1.0 + sin(t * 1.6) * 0.028
@@ -294,6 +311,8 @@ func step(world: Node3D, dt: float) -> void:
 			_step_moon_jelly(c, safe_dt, is_tidal, water_y, half_x, half_z)
 		elif sp == "axolotl":
 			_step_axolotl(c, safe_dt, is_tidal, water_y, half_x, half_z)
+		elif sp == "garden_eel":
+			Eel.step(_world,c,safe_dt,_creatures,_rng)
 		else:
 			_step_starfish(c, safe_dt, is_tidal, water_y, half_x, half_z)
 
@@ -550,6 +569,8 @@ func _create_creature_rig(species: String, idx: int, attach: bool, detailed: boo
 		rig["legs_a_mi"] = legs_a_mi
 		rig["legs_b_mi"] = legs_b_mi
 
+	elif species == "garden_eel":
+		Eel.build(root,is_preview)
 	else:
 		var star_mi := MeshInstance3D.new()
 		star_mi.name = "Starfish"
@@ -576,6 +597,12 @@ func _assign_creature_meshes(rig: Dictionary, det: bool) -> void:
 		(rig["tail_fin_mi"] as MeshInstance3D).mesh = _get_mesh("axo_tail_fin", det)
 		(rig["legs_a_mi"] as MeshInstance3D).mesh = _get_mesh("axo_legs_a", det)
 		(rig["legs_b_mi"] as MeshInstance3D).mesh = _get_mesh("axo_legs_b", det)
+	elif sp == "garden_eel":
+		var key := "eel_" + str(det)
+		if not _mesh_cache.has(key): _mesh_cache[key] = _build_eel(det)
+		var body := rig.root.get_node("Body") as MeshInstance3D
+		body.mesh = _mesh_cache[key]
+		body.material_override.set_shader_parameter("fine",det)
 	else:
 		(rig["star_mi"] as MeshInstance3D).mesh = _get_mesh("starfish", det)
 
@@ -1380,3 +1407,32 @@ func _append_ellipsoid_buf(
 		for si: int in range(segs):
 			var sn: int = (si + 1) % segs
 			buf.add_quad(grid[ri][si], grid[ri][sn], grid[ri + 1][sn], grid[ri + 1][si])
+
+
+func _build_eel(det: bool) -> ArrayMesh:
+	var mesh := ArrayMesh.new()
+	var buf := _SurfBuf.new()
+	var points: Array[Vector3] = []
+	var radii: Array[float] = []
+	var colors: Array[Color] = []
+	var n := 42 if det else 20
+	for i in n+1:
+		var t := float(i)/n
+		points.append(Vector3.UP*lerpf(-0.023,0.305,t))
+		radii.append(lerpf(0.012,0.014,t))
+		colors.append(Color("c3af83").lerp(Color("fff3ce"),t))
+	for pair in [[0.313,0.015],[0.321,0.014],[0.329,0.011],[0.333,0.006],[0.334,0.002]]:
+		points.append(Vector3.UP*pair[0])
+		radii.append(pair[1])
+		colors.append(Color("fff1c7"))
+	var sides := 16 if det else 9
+	_append_chain_tube_buf(buf,points,radii,colors,sides,true,true)
+	var dark := Color("101929")
+	for side in [-1,1]:
+		var eye := Vector3(-0.002,0.315,0.012*side)
+		_append_ellipsoid_buf(buf,eye,Vector3.ONE*0.006,Color("ce8624"),Color("ffdf65"),6,sides)
+		_append_ellipsoid_buf(buf,eye+Vector3(0,0.0006,0.003*side),Vector3.ONE*0.0044,dark,dark,6,sides)
+		_append_ellipsoid_buf(buf,eye+Vector3(-0.002,0.002,0.0066*side),Vector3.ONE*0.0013,Color.WHITE,Color.WHITE,4,7)
+	_append_ellipsoid_buf(buf,Vector3(0.005,0.332,0),Vector3(0.0009,0.002,0.006),dark,dark,4,10)
+	buf.commit_to_mesh(mesh)
+	return mesh

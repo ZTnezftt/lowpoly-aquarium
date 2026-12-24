@@ -6,6 +6,13 @@ const CELL := 0.06
 const BIN := 0.16
 const REACH := 0.20
 var bins := {}
+# Lazily narrow dense bins for repeated body and look-ahead queries.
+# Filtering uses the entire bin plus the largest radius in the class, so
+# the result and the order of potentially intersecting boxes stay unchanged.
+const SHORT_REACH := 0.08
+const MEDIUM_REACH := 0.14
+var _short_bins := {}
+var _medium_bins := {}
 var solids: Array[AABB] = []
 var signature := []
 var sources := []
@@ -31,6 +38,8 @@ func rebuild(obstacles: Array, filter_box: AABB) -> void:
 	pipe = filter_box
 	revision += 1
 	bins.clear()
+	_short_bins.clear()
+	_medium_bins.clear()
 	solids.clear()
 	obstacles.clear()
 	if pipe.has_volume(): _index(pipe)
@@ -75,8 +84,21 @@ func _index(box: AABB) -> void:
 # Shortest displacement to clearance. On the floor only steer horizontally.
 func push(p: Vector3, radius: float, floor_only := false) -> Vector3:
 	if bins.is_empty(): return Vector3.ZERO
-	var boxes = bins.get(Vector3i((p/BIN).floor()))
+	var key := Vector3i((p/BIN).floor())
+	var boxes = bins.get(key)
 	if boxes == null: return Vector3.ZERO
+	if radius <= MEDIUM_REACH and (boxes as Array).size() >= 12:
+		var cache := _short_bins if radius <= SHORT_REACH else _medium_bins
+		var nearby = cache.get(key)
+		if nearby == null:
+			var reach := SHORT_REACH if radius <= SHORT_REACH else MEDIUM_REACH
+			var bounds := AABB(Vector3(key) * BIN, Vector3.ONE * BIN).grow(reach + 0.00001)
+			nearby = []
+			for box: AABB in boxes:
+				if box.intersects(bounds):
+					nearby.append(box)
+			cache[key] = nearby
+		boxes = nearby
 	var best := radius*radius
 	var delta := Vector3.ZERO
 	for box: AABB in boxes:

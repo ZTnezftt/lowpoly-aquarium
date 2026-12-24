@@ -89,6 +89,7 @@ func run() -> void:
 	assert(w.release_fish("nerite_snail", 1).is_empty())
 	assert(w.release_fish("pleco", 1).is_empty())
 	assert(w.release_fish("moon_jelly", 1).is_empty())
+	assert(w.release_fish("garden_eel", 2).is_empty())
 
 	assert(w.save_tank(tmp_path), "save_tank failed")
 	assert(TankStorage.has_save(tmp_path), "Save file missing")
@@ -153,6 +154,7 @@ func run() -> void:
 	assert(w.stock_count("vampire_crab") == 0)
 	assert(w.stock_count("nerite_snail") == 1)
 	assert(w.stock_count("pleco") == 1)
+	assert(w.stock_count("garden_eel") == 2)
 	assert(w.stock_count("moon_jelly") == 1)
 	assert(w.stock_count("axolotl") == 0)
 

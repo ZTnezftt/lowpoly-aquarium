@@ -58,6 +58,7 @@ var last_mouse := Vector2.ZERO
 var sun_light: DirectionalLight3D
 var rim_light: DirectionalLight3D
 var room_fill: OmniLight3D
+var room_fill_south: OmniLight3D
 var spot_l: SpotLight3D
 var spot_r: SpotLight3D
 var bounce_light: OmniLight3D
@@ -78,10 +79,12 @@ var stock_specs := {}
 var fish_mats: Array[ShaderMaterial] = []
 var _fish_mat_cache: Dictionary = {}
 var led_strip_mat: StandardMaterial3D
+var lamp_glow_mat: StandardMaterial3D
 var sky_backdrop_mat: ShaderMaterial
 var shaft_mat := ShaderMaterial.new()
 var table_mat := ShaderMaterial.new()
 var window_light: SpotLight3D
+var east_window_light: SpotLight3D
 var room_root: Node3D
 var filter_flow_enabled := true
 var filter_btn: Button
@@ -383,7 +386,7 @@ func _build_environment_and_lights() -> void:
 	# Warm bounce from the oak floor.
 	room_fill = OmniLight3D.new()
 	room_fill.position = Vector3(-2.4, 1.6, 2.8)
-	room_fill.omni_range = 11.0
+	room_fill.omni_range = 15.0
 	room_fill.light_energy = 0.95
 	room_fill.light_volumetric_fog_energy = 0.0
 	room_fill.light_color = Color(1.0, 0.92, 0.84)
@@ -440,6 +443,14 @@ func _build_studio_room() -> void:
 	var low_room := preload("res://assets/models/low_sunroom.glb").instantiate()
 	room_root.add_child(low_room)
 	room_models.assign([low_room,interior])
+	lamp_glow_mat = StandardMaterial3D.new()
+	lamp_glow_mat.albedo_color = Color(0.98, 0.94, 0.86)
+	lamp_glow_mat.roughness = 0.78
+	lamp_glow_mat.emission_enabled = true
+	lamp_glow_mat.emission = Color(1.0, 0.92, 0.78)
+	lamp_glow_mat.emission_energy_multiplier = 0.25
+	_apply_lamp_glow_recursive(interior)
+	_apply_lamp_glow_recursive(low_room)
 	var top := interior.find_child("AquariumTop", true, false) as MeshInstance3D
 	if top:
 		var oak := top.get_active_material(0) as StandardMaterial3D
@@ -459,6 +470,16 @@ func _build_studio_room() -> void:
 	sky_mi.material_override = sky_backdrop_mat
 	room_root.add_child(sky_mi)
 
+	# Second outdoor sky backdrop seen through the East French casement window!
+	var sky_mi_east := MeshInstance3D.new()
+	var sqm_e := QuadMesh.new(); sqm_e.size = Vector2(34.0, 23.0)
+	sky_mi_east.mesh = sqm_e
+	sky_mi_east.position = Vector3(13.5, 2.0, 2.2)
+	sky_mi_east.rotation_degrees = Vector3(0.0, -90.0, 0.0)
+	sky_mi_east.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	sky_mi_east.material_override = sky_backdrop_mat
+	room_root.add_child(sky_mi_east)
+
 	var shafts := FogVolume.new()
 	shafts.size = Vector3(11.0, 5.4, 5.5)
 	shafts.position = Vector3(0.4, 1.25, 0.18)
@@ -475,6 +496,25 @@ func _build_studio_room() -> void:
 	window_light.shadow_enabled = true; window_light.shadow_blur = 2.2
 	room_root.add_child(window_light)
 
+	# Gentle daylight bounce for the enclosed ceiling, South lounge wall, and East side!
+	room_fill_south = OmniLight3D.new()
+	room_fill_south.position = Vector3(1.2, 2.45, 3.8)
+	room_fill_south.omni_range = 15.0
+	room_fill_south.light_energy = 0.44
+	room_fill_south.light_volumetric_fog_energy = 0.0
+	room_fill_south.light_color = Color(1.0, 0.95, 0.88)
+	room_fill_south.shadow_enabled = false
+	room_root.add_child(room_fill_south)
+
+	east_window_light = SpotLight3D.new()
+	east_window_light.position = Vector3(8.5, 2.35, 2.2)
+	east_window_light.look_at_from_position(Vector3(8.5, 2.35, 2.2), Vector3(0.2, 0.1, 3.8), Vector3.UP)
+	east_window_light.spot_range = 14.0; east_window_light.spot_angle = 64.0; east_window_light.spot_attenuation = 1.15
+	east_window_light.light_energy = 0.55; east_window_light.light_color = Color(1.0, 0.96, 0.88)
+	east_window_light.light_volumetric_fog_energy = 0.0
+	east_window_light.shadow_enabled = false
+	room_root.add_child(east_window_light)
+
 	# Glowing emissive LED bar strip tucked cleanly under the overhead lamp housing!
 	var led_mi := MeshInstance3D.new()
 	led_mi_node = led_mi
@@ -489,6 +529,17 @@ func _build_studio_room() -> void:
 	led_strip_mat.emission_energy_multiplier = 3.2
 	led_mi.material_override = led_strip_mat
 	add_child(led_mi); tank_hide_list.append(led_mi)
+
+func _apply_lamp_glow_recursive(node: Node) -> void:
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		if mi.mesh != null:
+			for s in range(mi.mesh.get_surface_count()):
+				var mat := mi.get_active_material(s)
+				if mat and mat.resource_name == "LampGlow":
+					mi.set_surface_override_material(s, lamp_glow_mat)
+	for ch in node.get_children():
+		_apply_lamp_glow_recursive(ch)
 
 func _apply_caustics_recursive(node: Node, sway: float, rough: float, track := true) -> void:
 	if node is MeshInstance3D:
@@ -1274,6 +1325,19 @@ func _update_camera_transform() -> void:
 		var ty := (tank_height + clearance - cam_target.y) / ray.y if ray.y > 0.00001 else INF
 		var limit := minf(tx, minf(ty, tz))
 		distance = maxf(distance, limit)
+		# Keep the camera inside the enclosed sunroom walls, floor, and ceiling.
+		var room_limit := INF
+		if absf(ray.x) > 0.00001:
+			var rx := ((7.10 if ray.x > 0.0 else -7.10) - cam_target.x) / ray.x
+			if rx > 0.0: room_limit = minf(room_limit, rx)
+		if absf(ray.y) > 0.00001:
+			var ry := ((4.10 if ray.y > 0.0 else -1.00) - cam_target.y) / ray.y
+			if ry > 0.0: room_limit = minf(room_limit, ry)
+		if absf(ray.z) > 0.00001:
+			var rz := ((7.05 if ray.z > 0.0 else -2.15) - cam_target.z) / ray.z
+			if rz > 0.0: room_limit = minf(room_limit, rz)
+		if room_limit < INF:
+			distance = minf(distance, maxf(limit, room_limit))
 		# At close range keep the sand in view instead of aiming through the stand.
 		if ray.y < 0.0:
 			var offset := ray * distance
@@ -1973,8 +2037,11 @@ func _apply_mood(idx: int) -> void:
 		sun_light.light_color = Color(1.0, 0.89, 0.70)
 		sun_light.light_energy = 2.5
 		room_fill.light_color = Color(1.0, 0.93, 0.85); room_fill.light_energy = 0.66
+		if room_fill_south: room_fill_south.light_color = Color(1.0, 0.95, 0.88); room_fill_south.light_energy = 0.44
 		sky_backdrop_mat.set_shader_parameter("sky_color", Color(0.36, 0.68, 0.94))
 		if window_light: window_light.light_color = Color(1.0, 0.96, 0.88); window_light.light_energy = 0.55
+		if east_window_light: east_window_light.light_color = Color(1.0, 0.96, 0.88); east_window_light.light_energy = 0.55
+		if lamp_glow_mat: lamp_glow_mat.emission = Color(1.0, 0.92, 0.78); lamp_glow_mat.emission_energy_multiplier = 0.25
 		spot_l.light_color = Color(0.90, 0.98, 1.0); spot_l.light_energy = 1.08
 		spot_r.light_color = Color(0.95, 0.99, 1.0); spot_r.light_energy = 1.08
 		bounce_light.light_color = Color(0.28, 0.82, 0.92); bounce_light.light_energy = 0.52
@@ -2008,8 +2075,11 @@ func _apply_mood(idx: int) -> void:
 		sun_light.light_color = Color(1.0, 0.80, 0.54)
 		sun_light.light_energy = 2.3
 		room_fill.light_color = Color(1.0, 0.82, 0.62); room_fill.light_energy = 1.10
+		if room_fill_south: room_fill_south.light_color = Color(1.0, 0.80, 0.56); room_fill_south.light_energy = 0.78
 		sky_backdrop_mat.set_shader_parameter("sky_color", Color(0.94, 0.62, 0.36))
 		if window_light: window_light.light_color = Color(1.0, 0.72, 0.42); window_light.light_energy = 1.75
+		if east_window_light: east_window_light.light_color = Color(1.0, 0.74, 0.44); east_window_light.light_energy = 1.45
+		if lamp_glow_mat: lamp_glow_mat.emission = Color(1.0, 0.78, 0.46); lamp_glow_mat.emission_energy_multiplier = 1.55
 		spot_l.light_color = Color(1.0, 0.82, 0.54); spot_l.light_energy = 1.65
 		spot_r.light_color = Color(1.0, 0.76, 0.48); spot_r.light_energy = 1.08
 		bounce_light.light_color = Color(0.84, 0.60, 0.34); bounce_light.light_energy = 0.50
@@ -2043,8 +2113,11 @@ func _apply_mood(idx: int) -> void:
 		sun_light.light_color = Color(0.38, 0.68, 1.0)
 		sun_light.light_energy = 0.24
 		room_fill.light_color = Color(0.32, 0.52, 0.85); room_fill.light_energy = 0.65
+		if room_fill_south: room_fill_south.light_color = Color(0.36, 0.48, 0.78); room_fill_south.light_energy = 0.38
 		sky_backdrop_mat.set_shader_parameter("sky_color", Color(0.05, 0.08, 0.22))
 		if window_light: window_light.light_color = Color(0.32, 0.52, 0.95); window_light.light_energy = 1.0
+		if east_window_light: east_window_light.light_color = Color(0.28, 0.48, 0.90); east_window_light.light_energy = 0.55
+		if lamp_glow_mat: lamp_glow_mat.emission = Color(1.0, 0.76, 0.48); lamp_glow_mat.emission_energy_multiplier = 0.45
 		spot_l.light_color = Color(0.24, 0.68, 1.0); spot_l.light_energy = 2.05
 		spot_r.light_color = Color(0.48, 0.42, 1.0); spot_r.light_energy = 1.95
 		bounce_light.light_color = Color(0.16, 0.50, 1.0); bounce_light.light_energy = 0.85

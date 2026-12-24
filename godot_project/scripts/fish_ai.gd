@@ -14,22 +14,15 @@ const T_HOVER_INSPECT  := 1 << 3
 const T_SURFACE_CRUISE := 1 << 4
 const T_TIDAL_EXPLORER := 1 << 5
 const T_CURRENT_SURF   := 1 << 6
-const SEP_CELL := 0.36
-const SCHOOL_CELL := 0.72
+# Schooling uses a shorter, firmer repulsion zone so fish can turn together
+# without applying the full force of a tightly packed group at long range.
+const SCHOOL_SEP_RADIUS_SCALE := 0.82
+const SCHOOL_SEP_WEIGHT_SCALE := 3.0
+var _neighbors := preload("res://scripts/ai/fish_neighbors.gd").new()
 var _motion := FishMotion.new()
 var _species_ids: Dictionary = {}
 var _next_species_id: int = 1
-var _sep_grid: Dictionary = {}
-var _school_grid: Dictionary = {}
-var _sep_used: Array[int] = []
-var _school_used: Array[int] = []
 var _step_tick: int = 0
-
-static func _pack_cell(cx: int, cy: int, cz: int) -> int:
-	return ((cx + 64) << 14) | ((cy + 64) << 7) | (cz + 64)
-
-static func _pack_sp_cell(sp_id: int, cx: int, cy: int, cz: int) -> int:
-	return (sp_id << 21) | ((cx + 64) << 14) | ((cy + 64) << 7) | (cz + 64)
 
 func init_fish(f: Dictionary) -> void:
 	var sp: String = String(f.get("species", ""))
@@ -53,15 +46,14 @@ func init_fish(f: Dictionary) -> void:
 	f["turn_resp"] = float(profile.get("turn_resp", 3.0))
 	f["max_bank"] = float(profile.get("max_bank", 0.22))
 	var sr: float = float(profile.get("sep_radius", 0.26))
-	f["sep_r"] = sr
-	f["sep_r_sq"] = sr * sr
-	f["sep_w"] = float(profile.get("sep_weight", 3.0))
+	var schooling := (tmask & T_SCHOOLING) != 0
+	f["sep_r"] = sr * (SCHOOL_SEP_RADIUS_SCALE if schooling else 1.0)
+	f["sep_w"] = float(profile.get("sep_weight", 3.0)) * (SCHOOL_SEP_WEIGHT_SCALE if schooling else 1.0)
 	f["forage_r"] = float(profile.get("forage_radius", 1.45))
 	f["forage_boost"] = float(profile.get("forage_boost", 1.38))
 	f["rest_chance"] = float(profile.get("rest_chance", 0.0))
 	var sch_r: float = float(profile.get("school_radius", 0.65))
 	f["school_r"] = sch_r
-	f["school_r_sq"] = sch_r * sch_r
 	f["coh_w"] = float(profile.get("coh_w", 1.2))
 	f["ali_w"] = float(profile.get("ali_w", 1.0))
 	f["anchor_w"] = float(profile.get("anchor_w", 1.0))
@@ -106,10 +98,9 @@ func step(world: Node3D, dt: float) -> void:
 	var obstacles: Array = world.obstacles
 	var rng: RandomNumberGenerator = world.rng
 	var env: Habitat = world.habitat
-	_motion.begin_step(env)
+	_motion.begin_step(env, world.hardscape)
 	var is_tidal := _motion.is_tidal
 	var water_y := _motion.water_y
-	var tank_hz := _motion.tank_hz
 	var drop_x: float = Habitat.DROP_X
 	var shelf_y: float = Habitat.SHELF_Y
 
@@ -122,49 +113,27 @@ func step(world: Node3D, dt: float) -> void:
 	if is_tidal:
 		_collect_hosts(world,world.tidal_tank.coral_nodes,hosts,water_y)
 
-	# Reuse packed-int spatial hash buckets to avoid per-frame allocations.
-	for k: int in _sep_used:
-		(_sep_grid[k] as Array).clear()
-	_sep_used.clear()
-	for k: int in _school_used:
-		(_school_grid[k] as Array).clear()
-	_school_used.clear()
 	var n_fish := fishes.size()
 	_step_tick += 1
-	var stride: int = 1 if n_fish <= 80 else (2 if n_fish <= 240 else 3)
-	var positions := PackedVector3Array()
-	var velocities := PackedVector3Array()
-	positions.resize(n_fish)
-	velocities.resize(n_fish)
+	# Only neighbor forces are staggered. Use the current anchor, speed and detour every step.
+	var stride := 1 if n_fish <= 80 else (2 if n_fish <= 240 else 3)
+	var mid_anchor: Vector3 = world.school_anchor
+	var upper_anchor: Vector3 = world.guppy_anchor
+	if is_tidal:
+		if water_y - env.sand_y(0.45, 0.0) < 0.26:
+			mid_anchor.x = minf(mid_anchor.x, drop_x - 0.45)
+			upper_anchor.x = minf(upper_anchor.x, drop_x - 0.45)
+		mid_anchor.y = clampf(mid_anchor.y, 0.36, water_y - 0.18)
+		upper_anchor.y = clampf(upper_anchor.y, 0.36, water_y - 0.18)
+	var pulse := 0.90 + 0.11 * sin(world.school_time * 1.8)
 	var has_food: bool = (not pellets.is_empty()) or (world.food_registry != null and not world.food_registry.is_empty())
+	_neighbors.begin(n_fish)
 	for j in n_fish:
 		var member: Dictionary = fishes[j]
 		if not member.has("tmask"):
 			init_fish(member)
-		var mpos: Vector3 = member["pos"]
-		positions[j] = mpos
-		velocities[j] = member["vel"]
-		var sk := _pack_cell(int(floor(mpos.x / SEP_CELL)), int(floor(mpos.y / SEP_CELL)), int(floor(mpos.z / SEP_CELL)))
-		var sb = _sep_grid.get(sk)
-		if sb == null:
-			sb = [j]
-			_sep_grid[sk] = sb
-			_sep_used.append(sk)
-		else:
-			if (sb as Array).is_empty():
-				_sep_used.append(sk)
-			(sb as Array).append(j)
-		if (int(member["tmask"]) & T_SCHOOLING) != 0:
-			var sck := _pack_sp_cell(int(member["sp_id"]), int(floor(mpos.x / SCHOOL_CELL)), int(floor(mpos.y / SCHOOL_CELL)), int(floor(mpos.z / SCHOOL_CELL)))
-			var scb = _school_grid.get(sck)
-			if scb == null:
-				scb = [j]
-				_school_grid[sck] = scb
-				_school_used.append(sck)
-			else:
-				if (scb as Array).is_empty():
-					_school_used.append(sck)
-				(scb as Array).append(j)
+		var school := int(member.sp_id) if (int(member.tmask) & T_SCHOOLING) != 0 else 0
+		_neighbors.add(j, member.pos, member.vel, school)
 	var reefs := {}
 	for obs in obstacles:
 		if obs.get("reef",false):
@@ -176,7 +145,9 @@ func step(world: Node3D, dt: float) -> void:
 		var f: Dictionary = fishes[i]
 		var profile: Dictionary = f["profile"]
 		var tmask: int = int(f["tmask"])
-		var pos: Vector3 = positions[i]
+		var pos: Vector3 = f.pos
+		var refresh := stride == 1 or (i + _step_tick) % stride == 0 or not f.has("sep_steer")
+		var returning: bool = f.ai_state == State.FORAGE or f.ai_state == State.EVADE
 		var spd: float = float(f["base_speed"]) * float(f["speed_var"])
 		var sw_ph: float = float(f["swim_phase"]) + dt * 2.0
 		f["swim_phase"] = sw_ph
@@ -310,22 +281,20 @@ func step(world: Node3D, dt: float) -> void:
 
 			# --- 4. 挂载物种特化行为模块（Traits） ---
 			var handled_primary := false
-			var refresh_neighbors: bool = stride == 1 or ((i + _step_tick) % stride == 0) or not f.has("sep_steer")
 
 			if (tmask & T_SCHOOLING) != 0:
-				if refresh_neighbors or not f.has("school_steer"):
-					var res := _trait_schooling(world, f, i, positions, velocities, _school_grid, is_tidal, water_y, drop_x)
-					f["school_steer"] = res.steer
-					f["school_mul"] = res.speed_mul
-					f["school_primary"] = res.primary
-					steer += res.steer
-					spd *= res.speed_mul
-					handled_primary = res.primary
-				else:
-					var cached_s: Vector3 = f["school_steer"]
-					steer += cached_s * (0.25 if float(f.get("detour_t", 0.0)) > 0.0 else 1.0)
-					spd *= float(f["school_mul"])
-					handled_primary = bool(f["school_primary"])
+				if refresh or returning or not f.has("school_steer"):
+					f.school_steer = _neighbors.flock(i, f.sp_id, f.school_r, f.coh_w, f.ali_w)
+				var pull := 0.25 if float(f.get("detour_t", 0.0)) > 0.0 else 1.0
+				steer += (f.school_steer as Vector3) * pull
+				if f.anchor_kind != 0:
+					var anchor := mid_anchor if f.anchor_kind == 1 else upper_anchor
+					steer += (anchor - pos).limit_length(0.85) * float(f.anchor_w) * pull
+					handled_primary = true
+				if f.rhythm_kind == 1:
+					spd *= pulse + 0.08 * sin(sw_ph * 0.82)
+				elif f.rhythm_kind == 2:
+					spd *= 0.76 + 0.32 * absf(sin(sw_ph * 0.65))
 
 			if territorial:
 				var patrol := _reef_patrol(world,f,rng,dt,hosts if bool(f["tether_anemone"]) else reefs,is_tidal,water_y,drop_x)
@@ -354,10 +323,11 @@ func step(world: Node3D, dt: float) -> void:
 			if (tmask & T_TIDAL_EXPLORER) != 0 and is_tidal and not territorial:
 				steer += _trait_tidal_explorer(world, f, water_y, drop_x, shelf_y)
 
-		var refresh_sep_now: bool = stride == 1 or ((i + _step_tick) % stride == 0) or not f.has("sep_steer")
-		_motion.advance(world, f, i, positions, _sep_grid, tmask, steer, spd, turn_resp, local_sand_y, dt, refresh_sep_now)
-		positions[i] = f.pos
-		velocities[i] = f.vel
+		# --- 5. Avoid all nearby fish, including other species and foragers. ---
+		if refresh:
+			f.sep_steer = _neighbors.separation(i, f.sep_r, f.sep_w, _step_tick / stride)
+		steer += f.sep_steer as Vector3
+		_motion.advance(world, f, i, tmask, steer, spd, turn_resp, local_sand_y, dt)
 
 
 # -----------------------------------------------------------------------------
@@ -414,71 +384,6 @@ func _base_cruise(world: Node3D, f: Dictionary, profile: Dictionary, rng: Random
 # -----------------------------------------------------------------------------
 # 第二层：物种特化行为模块（Traits）
 # -----------------------------------------------------------------------------
-
-func _trait_schooling(world: Node3D, f: Dictionary, idx: int, positions: PackedVector3Array, velocities: PackedVector3Array, school_grid: Dictionary, is_tidal: bool, water_y: float, drop_x: float) -> Dictionary:
-	var pos: Vector3 = positions[idx]
-	var sp_id: int = int(f["sp_id"])
-	var rad: float = float(f["school_r"])
-	var rad_sq: float = float(f["school_r_sq"])
-	var coh := Vector3.ZERO
-	var ali := Vector3.ZERO
-	var cnt := 0
-	var x0 := int(floor((pos.x - rad) / SCHOOL_CELL)) + 64
-	var x1 := int(floor((pos.x + rad) / SCHOOL_CELL)) + 64
-	var y0 := int(floor((pos.y - rad) / SCHOOL_CELL)) + 64
-	var y1 := int(floor((pos.y + rad) / SCHOOL_CELL)) + 64
-	var z0 := int(floor((pos.z - rad) / SCHOOL_CELL)) + 64
-	var z1 := int(floor((pos.z + rad) / SCHOOL_CELL)) + 64
-	var sp_key := sp_id << 21
-	for cx in range(x0, x1 + 1):
-		if cnt >= 12: break
-		var kx := sp_key | (cx << 14)
-		for cy in range(y0, y1 + 1):
-			if cnt >= 12: break
-			var kxy := kx | (cy << 7)
-			for cz in range(z0, z1 + 1):
-				var bucket = school_grid.get(kxy | cz)
-				if bucket == null: continue
-				for j: int in bucket:
-					if j == idx:
-						continue
-					var opos: Vector3 = positions[j]
-					var d_sq := pos.distance_squared_to(opos)
-					if d_sq < rad_sq and d_sq > 0.000001:
-						coh += opos
-						ali += velocities[j]
-						cnt += 1
-						if cnt >= 12: break
-				if cnt >= 12: break
-	var detouring := float(f.get("detour_t", 0.0)) > 0.0
-	var pull_scale := 0.25 if detouring else 1.0
-	var steer := Vector3.ZERO
-	if cnt > 0:
-		var inv_cnt := 1.0 / float(cnt)
-		steer += ((coh * inv_cnt) - pos).limit_length(0.55) * float(f["coh_w"]) * pull_scale
-		var avg_v := ali * inv_cnt
-		if avg_v.length_squared() > 0.000001:
-			steer += avg_v.normalized() * float(f["ali_w"]) * (0.5 if detouring else 1.0)
-
-	var anchor_kind: int = int(f["anchor_kind"])
-	var primary := false
-	if anchor_kind != 0:
-		primary = true
-		var anchor: Vector3 = world.school_anchor if anchor_kind == 1 else world.guppy_anchor
-		if is_tidal:
-			var shallow_depth: float = water_y - world.habitat.sand_y(0.45, 0.0)
-			if shallow_depth < 0.26:
-				anchor.x = minf(anchor.x, drop_x - 0.45)
-			anchor.y = clampf(anchor.y, 0.36, water_y - 0.18)
-		steer += (anchor - pos).limit_length(0.85) * float(f["anchor_w"]) * pull_scale
-
-	var speed_mul := 1.0
-	var rhythm_kind: int = int(f["rhythm_kind"])
-	if rhythm_kind == 1:
-		speed_mul = 0.90 + 0.11 * sin(world.school_time * 1.8) + 0.08 * sin(float(f["swim_phase"]) * 0.82)
-	elif rhythm_kind == 2:
-		speed_mul = 0.76 + 0.32 * absf(sin(float(f["swim_phase"]) * 0.65))
-	return {"steer": steer, "speed_mul": speed_mul, "primary": primary}
 
 # Without a host, roam the open tank. Otherwise patrol the real habitat. Pick reachable
 # destinations once per leg, accounting for the current tank and moved rocks.

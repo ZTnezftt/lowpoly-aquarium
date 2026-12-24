@@ -9,7 +9,7 @@ func check() -> void:
 	w.styles.changed.disconnect(w._save_style)
 	w._open_showroom()
 	var panel = w.showroom
-	assert(panel.ids.size() == 48)
+	assert(panel.ids.size() == 49)
 	var original: bool = w.styles.detailed
 	var materials := w.caustics_mats.size()
 	var fish_count := 0
@@ -53,7 +53,7 @@ func check() -> void:
 		var error := w.release_fish(id, 1)
 		assert(error.is_empty(), error)
 		assert(w.stock_count(id) == previous + 1)
-	assert(fish_count == 23 and releasable_count == 35 and materials == w.caustics_mats.size())
+	assert(fish_count == 23 and releasable_count == 36 and materials == w.caustics_mats.size())
 	panel.category.select(2)
 	panel._filter("虾")
 	assert(panel.counter.text == "3 种")
@@ -91,7 +91,7 @@ func check() -> void:
 					if frame == 0: assert(s.state == colony.ShrimpState.TAIL_FLICK)
 					if s.state != colony.ShrimpState.TAIL_FLICK: break
 				assert(s.state == colony.ShrimpState.GRAZE)
-	print("SHOWROOM_OK entries=48 styles=2 jumps=192")
+	print("SHOWROOM_OK entries=49 styles=2 jumps=192")
 	quit()
 
 # Every directed edge of a closed surface has exactly one reverse edge.

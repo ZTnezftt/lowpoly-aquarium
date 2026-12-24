@@ -13,7 +13,27 @@ func block(w: Node3D, kind: String, pos: Vector3, size: Vector3) -> MeshInstance
 	w.designer.placed_nodes.append(item)
 	return item
 
+func check_dense_bins() -> bool:
+	var h := preload("res://scripts/hardscape.gd").new()
+	# Prime both distance classes from the far edge of a negative cell.
+	# The same cache must still see a thin obstacle at the opposite edge.
+	var obstacles := []
+	for i in 12:
+		h._index(AABB(Vector3(0.05 + 0.01 * i, 0.01, 0.01), Vector3(0.005, 0.12, 0.12)))
+	for r in [0.08, 0.14]:
+		assert(h.push(Vector3(-0.15, 0.08, 0.08), r).is_zero_approx())
+		assert(h.push(Vector3(-0.01, 0.08, 0.08), r).is_equal_approx(Vector3.LEFT * (r - 0.06)))
+	h.rebuild(obstacles, AABB(Vector3(1, 1, 1), Vector3.ONE * 0.05))
+	for i in 12:
+		h._index(AABB(Vector3(0.15, 0.01, 0.01), Vector3(0.005, 0.12, 0.12)))
+	assert(h.push(Vector3(-0.01, 0.08, 0.08), 0.14).is_zero_approx())
+	assert(h.push(Vector3(-0.01, 0.08, 0.08), 0.08).is_zero_approx())
+	return true
+
 func run() -> void:
+	if not check_dense_bins():
+		quit(1)
+		return
 	var w := preload("res://scripts/aquarium_world.gd").new()
 	root.add_child(w)
 	var h := w.hardscape
