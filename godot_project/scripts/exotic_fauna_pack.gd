@@ -3,6 +3,7 @@ extends Node3D
 const Eel = preload("res://scripts/garden_eel.gd")
 
 const Habitat = preload("res://scripts/ai/habitat.gd")
+const Hunger = preload("res://scripts/ai/hunger.gd")
 
 # =============================================================================
 # Biome Pack 6: Exotic Aquatic Fauna · 奇趣水生生物群落
@@ -217,6 +218,7 @@ func add_creature(id: String, world: Node3D, pos: Variant = null) -> bool:
 		spawn_pos.y = _world.habitat.sand_y(spawn_pos.x,spawn_pos.z)
 	var rig: Dictionary = _create_creature_rig(id, idx, true, _detailed, false)
 	rig["pos"] = spawn_pos
+	Hunger.init_agent(rig, {}, _rng)
 	rig["yaw"] = _rng.randf_range(0.0, TAU)
 	rig["target_yaw"] = float(rig["yaw"])
 	rig["phase"] = _rng.randf_range(0.0, TAU)
@@ -331,7 +333,8 @@ func _clear_existing() -> void:
 func _make_jelly_bell_material(detailed: bool) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
 	m.vertex_color_use_as_albedo = true
-	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_HASH
+	m.alpha_hash_scale = 0.55
 	m.cull_mode = BaseMaterial3D.CULL_DISABLED
 	m.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 	m.roughness = 0.14 if detailed else 0.36
@@ -347,7 +350,8 @@ func _make_jelly_bell_material(detailed: bool) -> StandardMaterial3D:
 func _make_jelly_gonad_material() -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
 	m.vertex_color_use_as_albedo = true
-	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_HASH
+	m.alpha_hash_scale = 0.55
 	m.roughness = 0.25
 	m.emission_enabled = true
 	m.emission = Color(0.96, 0.44, 0.82)
@@ -358,7 +362,8 @@ func _make_jelly_gonad_material() -> StandardMaterial3D:
 func _make_jelly_arms_material(detailed: bool) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
 	m.vertex_color_use_as_albedo = true
-	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_HASH
+	m.alpha_hash_scale = 0.55
 	m.cull_mode = BaseMaterial3D.CULL_DISABLED
 	m.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 	m.roughness = 0.24 if detailed else 0.48
@@ -401,7 +406,8 @@ func _make_gill_material() -> StandardMaterial3D:
 func _make_axolotl_fin_material(detailed: bool) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
 	m.vertex_color_use_as_albedo = true
-	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_HASH
+	m.alpha_hash_scale = 0.55
 	m.cull_mode = BaseMaterial3D.CULL_DISABLED
 	m.roughness = 0.22 if detailed else 0.48
 	m.emission_enabled = true
@@ -1138,12 +1144,51 @@ func _step_moon_jelly(c: Dictionary, dt: float, is_tidal: bool, water_y: float, 
 
 	var fwd_xz := Vector2(sin(yaw), cos(yaw))
 	var sand_y: float = _world.habitat.sand_y(pos.x, pos.z)
+	Hunger.tick(c, dt)
+	c["eat_cd"] = maxf(0.0, float(c.get("eat_cd", 0.0)) - dt)
 	var max_y := water_y - 0.12
-	var min_y := minf(sand_y + 0.24,max_y - 0.06)
+	var jelly_clear := 0.22
+	var min_y := sand_y + jelly_clear
+	var food_vy := 0.0
+	if float(c["eat_cd"]) <= 0.0 and Hunger.wants_food(c, 0.85) and _world.pellets.size() > 0:
+		var best_pel: Dictionary = {}
+		var best_d := 1.25
+		for pel: Dictionary in _world.pellets:
+			if bool(pel.get("shrinking", false)): continue
+			var ft: String = String(pel.get("food_type", "general_pellet"))
+			if ft not in ["floating_flake", "general_pellet", "protein_pellet"]: continue
+			var d := pos.distance_to(pel["pos"] as Vector3)
+			if d < best_d:
+				best_d = d
+				best_pel = pel
+		if not best_pel.is_empty():
+			var pp: Vector3 = best_pel["pos"]
+			var to_p := Vector2(pp.x - pos.x, pp.z - pos.z)
+			if to_p.length_squared() > 0.0004:
+				steer += to_p.normalized() * 1.4
+				yaw = lerp_angle(yaw, atan2(to_p.x, to_p.y), clampf(dt * 1.8, 0.0, 1.0))
+			food_vy = clampf((pp.y - pos.y) * 0.45, -0.04, 0.05)
+			if best_d <= 0.15:
+				best_pel["shrinking"] = true
+				best_pel["shrink_t"] = 0.32
+				best_pel["shrink_dur"] = 0.32
+				best_pel["mouth_pos"] = pos + Vector3(0.0, -0.04, 0.0)
+				Hunger.on_eat(c, 0.85)
+				c["eat_cd"] = 2.8
+	if min_y > max_y - 0.04:
+		# Sculpted sand mound is too shallow here — drift downhill into deeper water.
+		var n: Vector3 = _world.habitat.sand_normal(pos.x, pos.z)
+		var downhill := Vector2(n.x, n.z)
+		if downhill.length_squared() < 0.001:
+			downhill = Vector2(-pos.x, -pos.z)
+		downhill = downhill.normalized()
+		steer += downhill * 3.0
+		vel.x = lerpf(vel.x, downhill.x * 0.14, clampf(dt * 4.0, 0.0, 1.0))
+		vel.z = lerpf(vel.z, downhill.y * 0.14, clampf(dt * 4.0, 0.0, 1.0))
 
-	var target_vy: float = lerpf(-0.022, 0.052, thrust)
+	var target_vy: float = lerpf(-0.022, 0.052, thrust) + food_vy
 	if pos.y < min_y + 0.08:
-		target_vy += 0.06
+		target_vy += 0.08
 	elif pos.y > max_y - 0.08:
 		target_vy -= 0.06
 
@@ -1160,7 +1205,9 @@ func _step_moon_jelly(c: Dictionary, dt: float, is_tidal: bool, water_y: float, 
 	pos = _world.hardscape.slide(dt,pos,vel*dt,0.105)
 	pos.x = clampf(pos.x, x_min, x_max)
 	pos.z = clampf(pos.z, -z_lim, z_lim)
-	pos.y = clampf(pos.y, min_y, max_y)
+	var post_sand_y: float = _world.habitat.sand_y(pos.x, pos.z)
+	var post_min_y: float = post_sand_y + 0.18
+	pos.y = maxf(clampf(pos.y, post_min_y, maxf(post_min_y, max_y)), post_min_y)
 
 	c["pos"] = pos
 	c["vel"] = vel
@@ -1170,6 +1217,7 @@ func _step_moon_jelly(c: Dictionary, dt: float, is_tidal: bool, water_y: float, 
 
 
 func _step_axolotl(c: Dictionary, dt: float, is_tidal: bool, water_y: float, half_x: float, half_z: float) -> void:
+	Hunger.tick(c, dt)
 	c["phase"] = float(c["phase"]) + dt * 3.2
 	c["state_t"] = float(c["state_t"]) - dt
 	c["gill_flick"] = float(c["gill_flick"]) - dt
@@ -1191,6 +1239,22 @@ func _step_axolotl(c: Dictionary, dt: float, is_tidal: bool, water_y: float, hal
 	var z_lim: float = half_z - 0.20
 
 	var steer := Vector2(sin(target_yaw), cos(target_yaw))
+	var chasing_food := false
+	if _world.food_registry != null and not _world.food_registry.is_empty() and Hunger.wants_food(c, 0.9):
+		var cands: Array[Dictionary] = _world.food_registry.query_candidates(pos, 1.6, ["protein_pellet", "shrimp_pellet", "crab_pellet", "general_pellet"])
+		if not cands.is_empty():
+			var best_f: Dictionary = cands[0]
+			var fpos: Vector3 = best_f["pos"]
+			var to_f := Vector2(fpos.x - pos.x, fpos.z - pos.z)
+			if to_f.length() <= 0.14:
+				var res: Dictionary = _world.food_registry.consume_portion(_world, int(best_f["id"]), pos, 0.16, ["protein_pellet", "shrimp_pellet", "crab_pellet", "general_pellet"])
+				if bool(res.get("ok", false)):
+					Hunger.on_eat(c, 1.0)
+					c["gill_flick"] = 0.45
+			else:
+				steer = to_f.normalized() * 2.4
+				paused = false
+				chasing_food = true
 	if pos.x < x_min + 0.18:
 		steer.x += 2.0
 	elif pos.x > x_max - 0.18:
@@ -1204,7 +1268,7 @@ func _step_axolotl(c: Dictionary, dt: float, is_tidal: bool, water_y: float, hal
 		target_yaw = atan2(steer.x, steer.y)
 
 	yaw = lerp_angle(yaw, target_yaw, clampf(dt * 1.8, 0.0, 1.0))
-	var desired := 0.0 if paused else float(c.stride)
+	var desired := 0.0 if paused else (0.095 if chasing_food else float(c.stride))
 	c.pace = move_toward(c.pace,desired,dt*0.11)
 	var spd: float = c.pace
 	pos = _world.hardscape.slide(dt,pos,Vector3(sin(yaw),0,cos(yaw))*spd*dt,0.10,true)
@@ -1212,8 +1276,16 @@ func _step_axolotl(c: Dictionary, dt: float, is_tidal: bool, water_y: float, hal
 	pos.z = clampf(pos.z,-z_lim,z_lim)
 
 	var sy: float = _world.habitat.sand_y(pos.x, pos.z)
-	pos.y = lerpf(pos.y, minf(sy, water_y - 0.08), clampf(dt * 8.0, 0.0, 1.0))
 	var up_t: Vector3 = _world.habitat.sand_normal(pos.x, pos.z)
+	if sy > water_y - 0.08:
+		var dh := Vector2(up_t.x, up_t.z)
+		if dh.length_squared() < 0.001: dh = Vector2(-pos.x, -pos.z)
+		dh = dh.normalized()
+		pos.x = clampf(pos.x + dh.x * dt * 0.12, x_min, x_max)
+		pos.z = clampf(pos.z + dh.y * dt * 0.12, -z_lim, z_lim)
+		sy = _world.habitat.sand_y(pos.x, pos.z)
+		up_t = _world.habitat.sand_normal(pos.x, pos.z)
+	pos.y = maxf(lerpf(pos.y, sy, clampf(dt * 12.0, 0.0, 1.0)), sy)
 	c["smooth_up"] = (c["smooth_up"] as Vector3).lerp(up_t, clampf(dt * 5.0, 0.0, 1.0)).normalized()
 
 	c["pos"] = pos
@@ -1226,6 +1298,8 @@ func _step_axolotl(c: Dictionary, dt: float, is_tidal: bool, water_y: float, hal
 
 
 func _step_starfish(c: Dictionary, dt: float, is_tidal: bool, water_y: float, half_x: float, half_z: float) -> void:
+	Hunger.tick(c, dt)
+	c["eat_cd"] = maxf(0.0, float(c.get("eat_cd", 0.0)) - dt)
 	c["phase"] = float(c["phase"]) + dt * 1.1
 	var pos: Vector3 = c["pos"] as Vector3
 	var yaw: float = float(c["yaw"])
@@ -1245,6 +1319,22 @@ func _step_starfish(c: Dictionary, dt: float, is_tidal: bool, water_y: float, ha
 	var z_lim: float = half_z - 0.18
 
 	var steer := Vector2(sin(target_yaw), cos(target_yaw))
+	var chasing_food := false
+	if float(c["eat_cd"]) <= 0.0 and _world.food_registry != null and not _world.food_registry.is_empty() and Hunger.wants_food(c, 0.85):
+		var cands: Array[Dictionary] = _world.food_registry.query_candidates(pos, 1.4, ["algae_wafer", "protein_pellet", "shrimp_pellet", "crab_pellet", "general_pellet"])
+		if not cands.is_empty():
+			var bf: Dictionary = cands[0]
+			var fp: Vector3 = bf["pos"]
+			var to_f := Vector2(fp.x - pos.x, fp.z - pos.z)
+			if to_f.length() <= 0.12:
+				var res: Dictionary = _world.food_registry.consume_portion(_world, int(bf["id"]), pos, 0.15, ["algae_wafer", "protein_pellet", "shrimp_pellet", "crab_pellet", "general_pellet"])
+				if bool(res.get("ok", false)):
+					Hunger.on_eat(c, 0.95)
+					c["eat_cd"] = 3.5
+			else:
+				steer = to_f.normalized() * 2.2
+				c["is_paused"] = false
+				chasing_food = true
 	if pos.x < x_min + 0.14:
 		steer.x += 1.6
 	elif pos.x > x_max - 0.14:
@@ -1258,15 +1348,23 @@ func _step_starfish(c: Dictionary, dt: float, is_tidal: bool, water_y: float, ha
 		target_yaw = atan2(steer.x, steer.y)
 
 	yaw = rotate_toward(yaw,target_yaw,dt * minf(0.28,float(c.pace)*40.0))
-	c.pace = move_toward(c.pace,0.0 if c.is_paused else c.stride,dt*0.006)
+	c.pace = move_toward(c.pace, 0.0 if c.is_paused else (0.022 if chasing_food else float(c.stride)), dt*0.008)
 	var spd: float = c.pace
 	pos = _world.hardscape.slide(dt,pos,Vector3(sin(yaw),0,cos(yaw))*spd*dt,0.08,true)
 	pos.x = clampf(pos.x,x_min,x_max)
 	pos.z = clampf(pos.z,-z_lim,z_lim)
 
 	var sy: float = _world.habitat.sand_y(pos.x, pos.z)
-	pos.y = lerpf(pos.y, minf(sy, water_y - 0.04), clampf(dt * 6.0, 0.0, 1.0))
 	var up_t: Vector3 = _world.habitat.sand_normal(pos.x, pos.z)
+	if sy > water_y - 0.04:
+		var dh := Vector2(up_t.x, up_t.z)
+		if dh.length_squared() < 0.001: dh = Vector2(-pos.x, -pos.z)
+		dh = dh.normalized()
+		pos.x = clampf(pos.x + dh.x * dt * 0.08, x_min, x_max)
+		pos.z = clampf(pos.z + dh.y * dt * 0.08, -z_lim, z_lim)
+		sy = _world.habitat.sand_y(pos.x, pos.z)
+		up_t = _world.habitat.sand_normal(pos.x, pos.z)
+	pos.y = maxf(lerpf(pos.y, sy, clampf(dt * 10.0, 0.0, 1.0)), sy)
 	c["smooth_up"] = (c["smooth_up"] as Vector3).lerp(up_t, clampf(dt * 4.0, 0.0, 1.0)).normalized()
 
 	c["pos"] = pos

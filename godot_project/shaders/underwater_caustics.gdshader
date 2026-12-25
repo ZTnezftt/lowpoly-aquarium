@@ -102,6 +102,35 @@ void fragment() {
 			base_col += vec3(.055,.05,.045)*ridge*fade*(1.-moss)*smoothstep(.4,.9,warp);
 			base_col *= 1.+.33*(grain-.5)*(1.-smoothstep(.5,2.,length(fwidth(p*260.))));
 			base_col = mix(original,base_col,.18);
+		} else if (surface_kind == 3) {
+			// ADA Aquasoil: smooth stylized earthy mottling without harsh pebbly grain.
+			float soil_macro = mineral_noise(v_world_pos * 4.2);
+			float soil_mid = mineral_noise(v_world_pos * 13.5 + vec3(2.3, 0.0, 4.1));
+			float tone = 0.86 + 0.22 * (soil_macro * 0.65 + soil_mid * 0.35);
+			vec3 warm_earth = vec3(0.22, 0.17, 0.125) * albedo_scale;
+			base_col = mix(base_col * tone, warm_earth * tone, 0.18 * smoothstep(0.35, 0.85, soil_mid));
+		} else if (surface_kind == 4) {
+			// Dwarf Baby Tears (矮珍珠) velvety low-hugging carpet lawn over ADA aquasoil.
+			if (v_world_normal.y > 0.45) {
+				float patch_n = mineral_noise(v_world_pos * 5.2);
+				float tuft_n = mineral_noise(v_world_pos * 24.0 + vec3(1.7, 0.0, 3.1));
+				float leaf_n = mineral_noise(v_world_pos * 54.0 + vec3(5.2, 0.0, 2.4));
+				vec3 deep_moss = vec3(0.13, 0.32, 0.09) * albedo_scale;
+				vec3 fresh_tip = vec3(0.42, 0.68, 0.18) * albedo_scale;
+				float crown = clamp(patch_n * 0.45 + tuft_n * 0.35 + leaf_n * 0.20, 0.0, 1.0);
+				vec3 lawn = mix(deep_moss, fresh_tip, smoothstep(0.18, 0.88, crown));
+				// Keep subtle stone-contact shadows & height gradient from vertex colors.
+				float v_luma = clamp(dot(base_col, vec3(0.3, 0.6, 0.1)) * 2.3, 0.38, 1.25);
+				lawn *= v_luma;
+				// Slight dark aquasoil peek-through on very steep sculpted slopes.
+				float steep = 1.0 - smoothstep(0.55, 0.82, v_world_normal.y);
+				vec3 soil_peek = vec3(0.14, 0.11, 0.08) * albedo_scale;
+				base_col = mix(lawn, soil_peek, steep * 0.65);
+			} else {
+				// Glass cut-wall shows dark ADA soil with a thin green turf lip along the top.
+				float soil_m = mineral_noise(v_world_pos * 8.0);
+				base_col *= 0.88 + 0.20 * soil_m;
+			}
 		} else if (base_col.g>base_col.r) {
 			base_col *= .91+.18*warp;
 			NORMAL = normalize(mix(sn,fn,.22));

@@ -214,7 +214,21 @@ func advance(world: Node3D, f: Dictionary, idx: int,
 
 	pos.x = clampf(pos.x, -tank_hx + 0.10, tank_hx - 0.10)
 	pos.z = clampf(pos.z, -tank_hz + 0.10, tank_hz - 0.10)
-	var hard_min_y: float = (maxf(shelf_y + 0.11, env.sand_y(pos.x, pos.z) + 0.07) if (is_tidal and pos.x > drop_x - 0.05) else minf(water_y - 0.10, maxf(0.20, env.sand_y(pos.x, pos.z) + 0.05)))
+	var fish_clear: float = maxf(0.075, radius * 0.95)
+	var cur_sand_y: float = env.sand_y(pos.x, pos.z)
+	# If the player sculpted a tall sand mound near/above the water surface, push fish downhill into deeper water.
+	if not is_tidal and cur_sand_y + fish_clear > water_y - 0.08:
+		var sn := env.sand_normal(pos.x, pos.z)
+		var dh := Vector2(sn.x, sn.z)
+		if dh.length_squared() < 0.001:
+			dh = Vector2(-pos.x, -pos.z)
+		dh = dh.normalized()
+		pos.x = clampf(pos.x + dh.x * maxf(spd, 0.25) * dt * 1.4, -tank_hx + 0.10, tank_hx - 0.10)
+		pos.z = clampf(pos.z + dh.y * maxf(spd, 0.25) * dt * 1.4, -tank_hz + 0.10, tank_hz - 0.10)
+		vel.x = lerpf(vel.x, dh.x * spd, clampf(dt * 6.0, 0.0, 1.0))
+		vel.z = lerpf(vel.z, dh.y * spd, clampf(dt * 6.0, 0.0, 1.0))
+		cur_sand_y = env.sand_y(pos.x, pos.z)
+	var hard_min_y: float = (maxf(shelf_y + 0.11, cur_sand_y + fish_clear) if (is_tidal and pos.x > drop_x - 0.05) else maxf(0.18, cur_sand_y + fish_clear))
 	var hard_max_y := maxf(hard_min_y + 0.02, water_y - 0.08)
 	if is_tidal and pos.x <= drop_x:
 		# The floor drops at the lip. Let a retreating fish descend
@@ -226,7 +240,12 @@ func advance(world: Node3D, f: Dictionary, idx: int,
 		var lowered := Vector3(pos.x, hard_max_y, pos.z)
 		if not hardscape.push(lowered, radius).is_zero_approx():
 			hard_max_y = pos.y
-	pos.y = clampf(pos.y, hard_min_y, hard_max_y)
+	if pos.y < hard_min_y:
+		pos.y = hard_min_y
+		if vel.y < 0.0:
+			vel.y = 0.0
+	else:
+		pos.y = minf(pos.y, hard_max_y)
 	f["pos"] = pos
 	f["vel"] = vel
 
@@ -261,7 +280,15 @@ static func _pose_fish(f: Dictionary, node: Node3D, velocity: Vector3, dt: float
 	f.body_yaw = yaw
 	f.body_pitch = pitch
 	f.yaw_rate = rate
-	node.rotation = Vector3(pitch,yaw,f.roll)
+	var eat_t: float = float(f.get("eat_anim_t", 0.0))
+	if eat_t > 0.0:
+		var prog: float = clampf(1.0 - eat_t / 0.48, 0.0, 1.0)
+		var env: float = sin(prog * PI)
+		var chomp_pitch: float = sin(prog * PI * 2.0) * 0.14 * env
+		var wiggle_yaw: float = sin(prog * PI * 3.0) * 0.06 * env
+		node.rotation = Vector3(pitch + chomp_pitch, yaw + wiggle_yaw, f.roll)
+	else:
+		node.rotation = Vector3(pitch, yaw, f.roll)
 
 
 static func _reef_velocity(vel: Vector3, steer: Vector3, speed: float, dt: float) -> Vector3:

@@ -97,6 +97,7 @@ const FreshwaterPack = preload("res://scripts/freshwater_fish_pack.gd")
 const ShrimpColony = preload("res://scripts/shrimp_colony.gd")
 const CrabColony = preload("res://scripts/crab_colony.gd")
 const BottomCritters = preload("res://scripts/bottom_critters.gd")
+const WallAlgae = preload("res://scripts/wall_algae.gd")
 const FilterSystem = preload("res://scripts/filter_system.gd")
 const EXOTIC_PATH := "res://scripts/exotic_fauna_pack.gd"
 # Loaded at runtime so the tank still starts while the exotic pack is absent.
@@ -104,6 +105,8 @@ var ExoticFaunaPack: Script = load(EXOTIC_PATH) if ResourceLoader.exists(EXOTIC_
 const Species = preload("res://scripts/ai/species.gd")
 const FoodCatalog = preload("res://scripts/ai/food_catalog.gd")
 const TankStorage = preload("res://scripts/tank_storage.gd")
+const UITheme = preload("res://scripts/ui/ui_theme.gd")
+const StudioDock = preload("res://scripts/ui/studio_dock.gd")
 const CRITTER_GROUPS = Species.CRITTER_GROUPS
 const CRITTER_LIMITS = Species.CRITTER_LIMITS
 var habitat := preload("res://scripts/ai/habitat.gd").new(self)
@@ -122,6 +125,7 @@ var filter_sys: FilterSystem
 var shrimp_colony: ShrimpColony
 var crab_colony: CrabColony
 var bottom_critters: BottomCritters
+var wall_algae: WallAlgae
 var exotic_fauna: Node3D
 var freshwater_nodes: Array[Node3D] = []
 var tide_btn: Button
@@ -137,6 +141,15 @@ var hud_root: Control
 var mood_label: Label
 var mood_buttons: Array[Button] = []
 var current_mood := 0
+var studio_dock: StudioDock
+var watch_dock: PanelContainer
+var food_popover: PanelContainer
+var food_pill_btns := {}
+var food_chip_btn: Button
+var settings_popover: PanelContainer
+var zen_restore_btn: Button
+var style_low_btn: Button
+var style_fine_btn: Button
 
 # Living aquarium entities
 @export var detailed_plants := true
@@ -839,6 +852,8 @@ func _fit_tank_to_sand() -> void:
 	water_fog_vol.position.y=water_level*.5
 	water_mat.set_shader_parameter("tank_half",half)
 	table_mat.set_shader_parameter("tank_half",half)
+	if wall_algae:
+		wall_algae.sync_bounds()
 	table_half=Vector2(2.37,1.32).max(half+Vector2(.08,.08))
 	for room in room_models:
 		var pad:=room.find_child("Leveling mat",true,false) as Node3D
@@ -1349,7 +1364,12 @@ func _update_camera_transform() -> void:
 			cam_pivot.rotation.x = -asin(offset.normalized().y)
 			distance = offset.length()
 	camera.position = Vector3(0.0, 0.0, distance)
-	if designer != null and designer.active:
+	if studio_dock != null and studio_dock.is_open:
+		var rect := get_viewport().get_visible_rect().size
+		var scale_per_pixel := 2.0 * distance * tan(deg_to_rad(camera.fov * 0.5)) / maxf(1.0, rect.y)
+		camera.position.x = 0.0
+		camera.position.y = -StudioDock.DOCK_HEIGHT * 0.34 * scale_per_pixel
+	elif designer != null and designer.active and designer.use_legacy_panel:
 		# Center the workbench within the part of the screen left for 3D editing.
 		var rect := get_viewport().get_visible_rect().size
 		var scale_per_pixel := 2.0 * distance * tan(deg_to_rad(camera.fov * 0.5)) / maxf(1.0, rect.y)
@@ -1362,67 +1382,142 @@ func _build_ui() -> void:
 	add_child(canvas)
 
 	hud_root = Control.new()
-	hud_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	hud_root.theme = UITheme.build_theme()
+	hud_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	hud_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	canvas.add_child(hud_root)
 
-	# Top-left minimal frosted badge
+	# --- Top-left: Airy minimal frosted badge ---
 	var top_panel := PanelContainer.new()
-	top_panel.position = Vector2(20, 18)
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.06, 0.10, 0.15, 0.68)
-	sb.border_color = Color(0.45, 0.90, 1.0, 0.28)
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(12)
-	sb.content_margin_left = 14; sb.content_margin_right = 14
-	sb.content_margin_top = 8; sb.content_margin_bottom = 8
-	top_panel.add_theme_stylebox_override("panel", sb)
+	top_panel.position = Vector2(24, 20)
+	top_panel.add_theme_stylebox_override("panel", UITheme.glass_panel(18, 12, 16))
 	hud_root.add_child(top_panel)
 
 	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 4)
 	top_panel.add_child(vbox)
-	var title := Label.new()
-	title.text = "琉璃生态缸   ·   单击生物追踪"
-	title.add_theme_font_size_override("font_size", 16)
-	title.add_theme_color_override("font_color", Color(0.92, 0.97, 1.0))
-	vbox.add_child(title)
+	var title := UITheme.make_label(vbox, "琉璃生态缸", 17, UITheme.INK)
+	title.tooltip_text = "单击缸内任意生物可追踪观察"
 
-	mood_label = Label.new()
-	mood_label.text = "30 尾微缩生态鱼群 · 过滤水流循环 · 体积柔光散射"
-	mood_label.add_theme_font_size_override("font_size", 12)
-	mood_label.add_theme_color_override("font_color", Color(0.62, 0.84, 0.92))
-	vbox.add_child(mood_label)
+	mood_label = UITheme.make_label(vbox, "清透日光", 13, UITheme.INK_SOFT)
 
-	# Bottom-center lighting & feeding control dock
-	var dock_panel := PanelContainer.new()
-	dock_panel.anchor_left = 0.5; dock_panel.anchor_right = 0.5
-	dock_panel.anchor_top = 1.0; dock_panel.anchor_bottom = 1.0
-	dock_panel.offset_left = -415; dock_panel.offset_right = 415
-	dock_panel.offset_top = -64; dock_panel.offset_bottom = -16
-	dock_panel.add_theme_stylebox_override("panel", sb)
-	hud_root.add_child(dock_panel)
+	# --- Top-right: Calm, spacious utility pills (Save / Encyclopedia / Hide / Settings) ---
+	var nav := PanelContainer.new()
+	nav.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	nav.offset_left = -356
+	nav.offset_right = -24
+	nav.offset_top = 20
+	nav.add_theme_stylebox_override("panel", UITheme.glass_panel(12, 8, 22))
+	hud_root.add_child(nav)
+
+	var actions := HBoxContainer.new()
+	actions.add_theme_constant_override("separation", 8)
+	nav.add_child(actions)
+
+	designer = Designer.new()
+	designer.styles = styles
+	designer.generator.styles = styles
+
+	save_nav_btn = UITheme.make_button(actions, "保存", func() -> void: save_tank(), "ghost", 14)
+	UITheme.make_button(actions, "图鉴", _open_showroom, "ghost", 14)
+	UITheme.make_button(actions, "隐藏界面", _toggle_hud_visibility, "ghost", 14)
+	var settings_btn := UITheme.make_button(actions, "设置", _toggle_settings_popover, "pill", 14)
+	settings_btn.toggle_mode = true
+
+	# --- Settings Popover (Style Low/Fine, Advanced Sand Grid, Shortcuts) ---
+	settings_popover = PanelContainer.new()
+	settings_popover.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	settings_popover.offset_left = -332
+	settings_popover.offset_right = -24
+	settings_popover.offset_top = 80
+	settings_popover.add_theme_stylebox_override("panel", UITheme.glass_panel(20, 18, 18))
+	settings_popover.visible = false
+	settings_popover.mouse_filter = Control.MOUSE_FILTER_STOP
+	hud_root.add_child(settings_popover)
+
+	var set_box := VBoxContainer.new()
+	set_box.add_theme_constant_override("separation", 14)
+	settings_popover.add_child(set_box)
+
+	UITheme.make_label(set_box, "画面风格", 13, UITheme.INK_SOFT)
+	var style_row := HBoxContainer.new()
+	style_row.add_theme_constant_override("separation", 10)
+	set_box.add_child(style_row)
+	style_fine_btn = UITheme.make_button(style_row, "精细模型", func() -> void: styles.set_style(true), "chip", 13)
+	style_fine_btn.toggle_mode = true
+	style_fine_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	style_low_btn = UITheme.make_button(style_row, "低模风格", func() -> void: styles.set_style(false), "chip", 13)
+	style_low_btn.toggle_mode = true
+	style_low_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+
+	UITheme.make_label(set_box, "底砂网格精度（高级）", 13, UITheme.INK_SOFT)
+	var res_row := HBoxContainer.new()
+	res_row.add_theme_constant_override("separation", 8)
+	set_box.add_child(res_row)
+	for ro in [["低", 48, 26], ["中", 84, 46], ["高", 120, 66]]:
+		var tnx: int = int(ro[1])
+		var tnz: int = int(ro[2])
+		var rb := UITheme.make_button(res_row, String(ro[0]), func() -> void: designer.resample_and_remesh(tnx, tnz, 2), "chip", 13)
+		rb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var sand_adv_row := HBoxContainer.new()
+	sand_adv_row.add_theme_constant_override("separation", 10)
+	set_box.add_child(sand_adv_row)
+	var remesh_btn := UITheme.make_button(sand_adv_row, "平滑重构底砂", func() -> void: designer.resample_and_remesh(designer.sand.nx, designer.sand.nz, 4), "default", 13)
+	remesh_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var smooth_chk := CheckButton.new()
+	smooth_chk.text = "平滑着色"
+	smooth_chk.button_pressed = true
+	smooth_chk.toggled.connect(func(on: bool) -> void:
+		designer.smooth_sand_shading = on
+		if designer.live_sand_mi and designer.live_sand_mi.material_override is ShaderMaterial:
+			(designer.live_sand_mi.material_override as ShaderMaterial).set_shader_parameter("facet_blend", (0.0 if styles.detailed else 0.35) if on else 1.0)
+	)
+	set_box.add_child(smooth_chk)
+
+	generator_btn = UITheme.make_button(set_box, "打开程序化造景生成器", func() -> void:
+		settings_popover.hide()
+		_open_generator()
+	, "default", 13)
+	generator_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+
+	var shortcut_lbl := UITheme.make_label(set_box, "Space 投喂 · 1/2/3 灯光 · F 水流\nTab 布置 · I 图鉴 · H 隐藏 · R 复位", 12, UITheme.INK_MUTED)
+	shortcut_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+
+	# --- Bottom-center Watch Mode Capsule (spacious, zero dropdowns!) ---
+	watch_dock = PanelContainer.new()
+	watch_dock.anchor_left = 0.5; watch_dock.anchor_right = 0.5
+	watch_dock.anchor_top = 1.0; watch_dock.anchor_bottom = 1.0
+	watch_dock.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	watch_dock.offset_top = -76; watch_dock.offset_bottom = -20
+	watch_dock.add_theme_stylebox_override("panel", UITheme.glass_panel(16, 10, 26))
+	watch_dock.mouse_filter = Control.MOUSE_FILTER_STOP
+	hud_root.add_child(watch_dock)
 
 	var hbox := HBoxContainer.new()
 	hbox.alignment = BoxContainer.ALIGNMENT_CENTER
 	hbox.add_theme_constant_override("separation", 10)
-	dock_panel.add_child(hbox)
+	watch_dock.add_child(hbox)
 
-	var moods := ["1 清透日光", "2 暖金暮光", "3 深海荧光"]
+	# Lighting mood pills
+	var moods := ["日光", "暮光", "荧光"]
+	mood_buttons.clear()
 	for i in range(moods.size()):
-		var btn := Button.new()
-		btn.text = moods[i]
 		var idx := i
-		btn.pressed.connect(func(): _apply_mood(idx))
-		hbox.add_child(btn)
+		var btn := UITheme.make_button(hbox, moods[i], func() -> void: _apply_mood(idx), "chip", 14)
+		btn.toggle_mode = true
 		mood_buttons.append(btn)
 
-	filter_btn = Button.new()
-	filter_btn.text = "🌊 过滤水流: 强 (F)"
-	filter_btn.pressed.connect(_toggle_filter_flow)
-	hbox.add_child(filter_btn)
+	# Flow pill
+	filter_btn = UITheme.make_button(hbox, "水流 · 强", _toggle_filter_flow, "pill", 14)
 
+	# Tide pill (visible only in tidal tank)
+	tide_btn = UITheme.make_button(hbox, "退潮", _toggle_tidal_test, "pill", 14)
+	tide_btn.visible = false
+
+	# Food selector: hidden compatibility OptionButton + spacious visual pill popover!
 	food_selector = OptionButton.new()
-	food_selector.focus_mode = Control.FOCUS_NONE
+	food_selector.visible = false
+	hud_root.add_child(food_selector)
 	var food_ids: Array[String] = FoodCatalog.get_all_ids()
 	for fi in range(food_ids.size()):
 		var fid: String = food_ids[fi]
@@ -1433,47 +1528,56 @@ func _build_ui() -> void:
 	food_selector.item_selected.connect(func(idx: int) -> void:
 		var meta: Variant = food_selector.get_item_metadata(idx)
 		if meta != null:
-			selected_food_type = String(meta)
+			_select_food_type(String(meta))
 	)
-	hbox.add_child(food_selector)
 
-	var feed_btn := Button.new()
-	feed_btn.text = "✨ 投喂 (Space)"
-	feed_btn.pressed.connect(func() -> void: _drop_food_pellets())
-	hbox.add_child(feed_btn)
+	food_chip_btn = UITheme.make_button(hbox, FoodCatalog.get_label(selected_food_type), _toggle_food_popover, "chip", 13)
+	food_chip_btn.tooltip_text = "切换投喂饲料"
 
-	tide_btn = Button.new()
-	tide_btn.text = "🌊 落水测试 ↓"
-	tide_btn.visible = false
-	tide_btn.pressed.connect(_toggle_tidal_test)
-	hbox.add_child(tide_btn)
+	UITheme.make_button(hbox, "投喂", func() -> void: _drop_food_pellets(), "pill", 14)
 
-	# Primary navigation is separate from the lighting and feeding controls.
-	dock_panel.offset_left = -415
-	dock_panel.offset_right = 415
-	var nav := PanelContainer.new()
-	hud_root.add_child(nav)
-	nav.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
-	nav.offset_left = -648
-	nav.offset_right = -20
-	nav.offset_top = 18
-	nav.add_theme_stylebox_override("panel", sb)
-	var actions := HBoxContainer.new()
-	actions.add_theme_constant_override("separation", 8)
-	nav.add_child(actions)
-	designer = Designer.new()
-	designer.styles = styles
-	designer.generator.styles = styles
-	save_nav_btn = designer.generator._button(actions, "保存", func() -> void: save_tank())
-	save_nav_btn.focus_mode = Control.FOCUS_NONE
-	var stock_button := designer.generator._button(actions, "放鱼 · 展台   I", _open_showroom, true)
-	stock_button.focus_mode = Control.FOCUS_NONE
-	styles.add_button(actions,designer.generator)
-	design_btn = designer.generator._button(actions, "造景编辑   Tab", _toggle_design_mode)
-	generator_btn = designer.generator._button(actions, "程序化生成   G", _open_generator, true)
-	for button in [design_btn, generator_btn]:
-		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		button.focus_mode = Control.FOCUS_NONE
+	# Unified primary entry: opens StudioDock (Livestock + Scenery + Sand + Edit + Tank)
+	design_btn = UITheme.make_button(hbox, "布置鱼缸", func() -> void: _open_studio("livestock"), "primary", 14)
+	design_btn.custom_minimum_size.x = 108
+
+	# --- Floating Food Pill Popover (Zero Dropdown!) ---
+	food_popover = PanelContainer.new()
+	food_popover.anchor_left = 0.5; food_popover.anchor_right = 0.5
+	food_popover.anchor_top = 1.0; food_popover.anchor_bottom = 1.0
+	food_popover.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	food_popover.offset_top = -138; food_popover.offset_bottom = -88
+	food_popover.add_theme_stylebox_override("panel", UITheme.glass_panel(14, 8, 22))
+	food_popover.visible = false
+	food_popover.mouse_filter = Control.MOUSE_FILTER_STOP
+	hud_root.add_child(food_popover)
+
+	var food_row := HBoxContainer.new()
+	food_row.add_theme_constant_override("separation", 8)
+	food_popover.add_child(food_row)
+	food_pill_btns.clear()
+	for fid in food_ids:
+		var f_id: String = fid
+		var fb := UITheme.make_button(food_row, FoodCatalog.get_label(f_id), func() -> void:
+			_select_food_type(f_id)
+			food_popover.hide()
+		, "chip", 13)
+		fb.toggle_mode = true
+		fb.button_pressed = (f_id == selected_food_type)
+		food_pill_btns[f_id] = fb
+
+	# --- Zen mode restore pill (shown only when HUD is hidden) ---
+	zen_restore_btn = Button.new()
+	zen_restore_btn.text = "显示界面"
+	zen_restore_btn.theme = hud_root.theme
+	UITheme.style_button(zen_restore_btn, "pill", 18, 16, 8)
+	zen_restore_btn.anchor_left = 1.0; zen_restore_btn.anchor_right = 1.0
+	zen_restore_btn.anchor_top = 1.0; zen_restore_btn.anchor_bottom = 1.0
+	zen_restore_btn.offset_left = -124; zen_restore_btn.offset_right = -24
+	zen_restore_btn.offset_top = -56; zen_restore_btn.offset_bottom = -20
+	zen_restore_btn.visible = false
+	zen_restore_btn.pressed.connect(_toggle_hud_visibility)
+	canvas.add_child(zen_restore_btn)
+
 	add_child(designer)
 	designer.apply_requested.connect(_toggle_design_mode)
 	designer.plant_created.connect(_apply_caustics_recursive)
@@ -1525,6 +1629,9 @@ func _build_ui() -> void:
 	bottom_critters = BottomCritters.new()
 	add_child(bottom_critters)
 	bottom_critters.setup(self, shader_caustics, styles.detailed, spawn_defaults_now)
+	wall_algae = WallAlgae.new()
+	add_child(wall_algae)
+	wall_algae.setup(self)
 	if ExoticFaunaPack:
 		exotic_fauna = ExoticFaunaPack.new()
 		add_child(exotic_fauna)
@@ -1546,6 +1653,19 @@ func _build_ui() -> void:
 	designer.refresh_save_buttons(TankStorage.has_save())
 	if _is_main_app and TankStorage.has_save():
 		load_tank()
+	studio_dock = StudioDock.new()
+	ui_canvas.add_child(studio_dock)
+	studio_dock.setup(self, designer)
+	studio_dock.close_requested.connect(_close_studio)
+	studio_dock.save_requested.connect(func() -> void: save_tank())
+	studio_dock.showroom_requested.connect(_open_showroom_at)
+	studio_dock.generator_requested.connect(_open_generator_tool)
+	studio_dock.tab_changed.connect(_on_studio_tab_changed)
+	designer.ui_state_changed.connect(func() -> void:
+		if studio_dock and studio_dock.is_open:
+			studio_dock.refresh_edit_panel()
+	)
+	_sync_style_buttons()
 	_refresh_obstacles()
 	get_viewport().size_changed.connect(_update_camera_transform)
 
@@ -1690,14 +1810,17 @@ func _toggle_tidal_test() -> void:
 func _refresh_tide_buttons() -> void:
 	if tidal_tank == null or not tidal_tank.active:
 		return
-	var next_label := "落水测试 ↓" if tidal_tank.target_tide > 0.5 else "涨水测试 ↑"
+	var is_high := tidal_tank.target_tide > 0.5
+	var next_label := "退潮" if is_high else "涨潮"
 	var status := tidal_tank.get_tide_status_text()
 	if tide_btn:
-		tide_btn.text = "🌊 %s · %s" % [next_label, status]
+		tide_btn.text = "%s · %s" % [next_label, status]
 	if designer and designer.tide_test_btn:
 		designer.tide_test_btn.text = next_label
 	if designer and designer.tide_status_lbl:
 		designer.tide_status_lbl.text = "潮汐状态：" + status
+	if studio_dock:
+		studio_dock.sync_from_world()
 
 func _save_style(value: bool) -> void:
 	var config := ConfigFile.new()
@@ -1735,6 +1858,95 @@ func _apply_style(value: bool) -> void:
 		if "driftwood" in model.scene_file_path: kind = "wood"
 		styles.apply(model,kind)
 	designer.apply_style(value)
+	_sync_style_buttons()
+
+func _sync_style_buttons() -> void:
+	if style_fine_btn:
+		style_fine_btn.set_pressed_no_signal(styles.detailed)
+	if style_low_btn:
+		style_low_btn.set_pressed_no_signal(not styles.detailed)
+
+func _select_food_type(fid: String) -> void:
+	selected_food_type = fid
+	if food_chip_btn:
+		food_chip_btn.text = FoodCatalog.get_label(fid)
+	for k in food_pill_btns:
+		food_pill_btns[k].set_pressed_no_signal(k == fid)
+	if food_selector:
+		for i in range(food_selector.item_count):
+			if String(food_selector.get_item_metadata(i)) == fid:
+				food_selector.select(i)
+				break
+
+func _toggle_food_popover() -> void:
+	if food_popover == null:
+		return
+	food_popover.visible = not food_popover.visible
+	if food_popover.visible and settings_popover:
+		settings_popover.hide()
+
+func _toggle_settings_popover() -> void:
+	if settings_popover == null:
+		return
+	settings_popover.visible = not settings_popover.visible
+	if settings_popover.visible and food_popover:
+		food_popover.hide()
+
+func _toggle_hud_visibility() -> void:
+	if hud_root == null:
+		return
+	hud_root.visible = not hud_root.visible
+	if not hud_root.visible:
+		if settings_popover: settings_popover.hide()
+		if food_popover: food_popover.hide()
+	if zen_restore_btn:
+		zen_restore_btn.visible = not hud_root.visible and (studio_dock == null or not studio_dock.is_open)
+
+func _open_studio(tab_id: String = "livestock") -> void:
+	focus.stop(self)
+	if studio_dock == null:
+		return
+	if food_popover: food_popover.hide()
+	if settings_popover: settings_popover.hide()
+	if watch_dock: watch_dock.hide()
+	if zen_restore_btn: zen_restore_btn.hide()
+	hud_root.visible = true
+	studio_dock.open_on_tab(tab_id)
+	_update_camera_transform()
+
+func _close_studio() -> void:
+	if studio_dock != null:
+		studio_dock.close_dock()
+	if designer != null and designer.active:
+		_set_workbench_active(false)
+	if watch_dock: watch_dock.show()
+	hud_root.visible = true
+	if zen_restore_btn: zen_restore_btn.hide()
+	_update_camera_transform()
+
+func _on_studio_tab_changed(_tab_id: String, needs_workbench: bool) -> void:
+	if designer != null and designer.active != needs_workbench:
+		_set_workbench_active(needs_workbench)
+	_update_camera_transform()
+
+func _open_showroom_at(species_id: String = "") -> void:
+	if studio_dock != null and studio_dock.is_open and designer != null and designer.active:
+		_set_workbench_active(false)
+	_open_showroom()
+	if is_instance_valid(showroom) and not species_id.is_empty() and showroom.ids.has(species_id):
+		showroom._select(species_id)
+
+func _open_generator_tool(tool_idx: int) -> void:
+	focus.stop(self)
+	if designer == null or designer.generator.visible:
+		return
+	is_dragging = false
+	if studio_dock != null and studio_dock.is_open:
+		studio_dock.hide()
+	if not designer.active:
+		restore_hud = hud_root.visible
+		hud_root.hide()
+	designer.open_generator(tool_idx)
 
 func _open_showroom() -> void:
 	focus.stop(self)
@@ -1959,30 +2171,25 @@ func remove_fish(id: String, count: int) -> String:
 	return ""
 
 func _open_generator() -> void:
-	focus.stop(self)
-	if designer.generator.visible:
-		return
-	is_dragging = false
-	if not designer.active:
-		restore_hud = hud_root.visible
-		hud_root.hide()
-	designer.open_generator(2 if designer.current_tool == 2 else 1)
+	_open_generator_tool(2 if designer.current_tool == 2 else 1)
 
 func _on_generator_closed(result: Resource, tool: int) -> void:
+	if studio_dock != null and studio_dock.is_open:
+		studio_dock.show()
+		hud_root.visible = true
+		if result:
+			studio_dock.select_tab("scenery")
+			designer._select_tool(tool)
+		return
 	if not designer.active:
 		hud_root.visible = restore_hud
 		if result:
-			_toggle_design_mode()
+			_open_studio("scenery")
 			designer._select_tool(tool)
 
-
-func _toggle_design_mode() -> void:
+func _set_workbench_active(next_on: bool) -> void:
 	focus.stop(self)
 	if designer == null: return
-	var next_on: bool = not designer.active
-	if next_on:
-		restore_hud = hud_root.visible
-	hud_root.visible = false if next_on else restore_hud
 	is_dragging = false
 	if not next_on:
 		_fit_tank_to_sand()
@@ -2013,12 +2220,23 @@ func _toggle_design_mode() -> void:
 			g.visible = not is_tidal
 	_update_camera_transform()
 
+func _toggle_design_mode() -> void:
+	if designer == null: return
+	if studio_dock != null and studio_dock.is_open:
+		_close_studio()
+	elif designer.active:
+		_set_workbench_active(false)
+		hud_root.visible = restore_hud
+		if watch_dock: watch_dock.show()
+	else:
+		_open_studio("scenery")
+
 func _toggle_filter_flow() -> void:
 	filter_flow_enabled = not filter_flow_enabled
 	_sync_filter_params()
-	var fname: String = FilterSystem.NAMES[filter_sys.mode] if filter_sys else "过滤水流"
+	var fname: String = FilterSystem.NAMES[filter_sys.mode] if filter_sys else "水流"
 	if filter_btn:
-		filter_btn.text = "🌊 %s: %s (F)" % [fname, "强" if filter_flow_enabled else "柔"]
+		filter_btn.text = "%s · %s" % [fname.get_slice(" ", 0), "强" if filter_flow_enabled else "柔"]
 
 func _apply_mood(idx: int) -> void:
 	current_mood = idx
@@ -2065,7 +2283,7 @@ func _apply_mood(idx: int) -> void:
 		for fm in fish_mats:
 			fm.set_shader_parameter("caustic_color", Color(0.56, 0.96, 1.0))
 			fm.set_shader_parameter("caustic_strength", 0.30)
-		mood_label.text = "清透日光 · %s · 7 种水草 · 百合管微气泡" % school_description
+		mood_label.text = "清透日光 · %s" % school_description
 	elif idx == 1:
 		# 2. 暖金暮光 (Golden Hour Gallery Sunbeams)
 		env.background_color = Color(0.072, 0.052, 0.048)
@@ -2141,9 +2359,9 @@ func _apply_mood(idx: int) -> void:
 		for fm in fish_mats:
 			fm.set_shader_parameter("caustic_color", Color(0.32, 0.82, 1.0))
 			fm.set_shader_parameter("caustic_strength", 0.28)
-		mood_label.text = "深海荧光 · %s · 幽蓝体积光晕 · Tab 设计模式" % school_description
+		mood_label.text = "深海荧光 · %s" % school_description
 	for i in range(mood_buttons.size()):
-		mood_buttons[i].modulate = Color(1.0, 1.0, 1.0, 1.0) if i == idx else Color(0.72, 0.80, 0.86, 0.82)
+		mood_buttons[i].set_pressed_no_signal(i == idx)
 
 func _drop_food_pellets(food_type: String = "") -> void:
 	var ftype: String = food_type if not food_type.is_empty() else selected_food_type
@@ -2222,6 +2440,11 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 		return
 	if is_instance_valid(showroom): return
+	if event is InputEventKey and get_viewport().gui_get_focus_owner() is LineEdit:
+		if event.pressed and event.keycode == KEY_ESCAPE:
+			get_viewport().gui_get_focus_owner().release_focus()
+			get_viewport().set_input_as_handled()
+		return
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_I and not event.is_command_or_control_pressed():
 		if designer and not designer.active and not designer.generator.visible:
 			get_viewport().set_input_as_handled()
@@ -2276,7 +2499,13 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventPanGesture or event is InputEventMagnifyGesture:
 		if designer != null and designer.generator.library.visible:
 			return
-		if designer != null and designer.active:
+		if studio_dock != null and studio_dock.covers_point(event.position):
+			return
+		if settings_popover != null and settings_popover.visible and settings_popover.get_global_rect().has_point(event.position):
+			return
+		if food_popover != null and food_popover.visible and food_popover.get_global_rect().has_point(event.position):
+			return
+		if designer != null and designer.active and designer.use_legacy_panel:
 			var panel_left := get_viewport().get_visible_rect().size.x - Designer.PANEL_WIDTH
 			if event.position.x >= panel_left or event.position.y < Designer.HEADER_HEIGHT:
 				return
@@ -2333,8 +2562,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		if is_dragging:
 			if not in_design and not focus.dragging(mm.position): return
 			if in_design and (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) != 0 and (mm.button_mask & MOUSE_BUTTON_MASK_RIGHT) == 0:
-				designer.handle_viewport_click(camera, mm.position, true, 0.04)
-				return
+				if designer.current_tool >= 0 and (designer.gizmo.is_dragging() or designer.current_tool == 0):
+					designer.handle_viewport_click(camera, mm.position, true, 0.04)
+					return
+				if designer.current_tool == 5:
+					return
 			var delta := mm.position - last_mouse
 			last_mouse = mm.position
 			_orbit_camera(delta)
@@ -2350,7 +2582,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			cam_yaw = -0.34; cam_pitch = -0.155; cam_dist = 5.95; cam_target = Vector3(0.20, 0.52, -0.10)
 			_update_camera_transform()
 		elif kc == KEY_H and not designer.active and not focus.active:
-			hud_root.visible = not hud_root.visible
+			_toggle_hud_visibility()
 
 func _init_ripples() -> void:
 	surface_ripples.clear()
@@ -2456,6 +2688,8 @@ func _process(delta: float) -> void:
 		crab_colony.step(self, dt)
 	if bottom_critters:
 		bottom_critters.step(self, dt)
+	if wall_algae:
+		wall_algae.step(dt, designer != null and designer.active)
 	if exotic_fauna:
 		exotic_fauna.step(self, dt)
 	if focus.active: focus.step(self,dt)
@@ -2470,6 +2704,22 @@ func _update_pellets(dt: float) -> void:
 	var wy: float = habitat.water_y
 	for i in range(pellets.size() - 1, -1, -1):
 		var p: Dictionary = pellets[i]
+		if bool(p.get("shrinking", false)):
+			var st: float = float(p.get("shrink_t", 0.0)) - dt
+			p["shrink_t"] = st
+			var dur: float = maxf(0.05, float(p.get("shrink_dur", 0.28)))
+			var pnode_s: Node3D = p["node"] as Node3D
+			if st <= 0.0 or not is_instance_valid(pnode_s):
+				if is_instance_valid(pnode_s):
+					pnode_s.queue_free()
+				pellets.remove_at(i)
+			else:
+				var frac: float = clampf(st / dur, 0.0, 1.0)
+				pnode_s.scale = Vector3.ONE * maxf(0.05, frac)
+				var mp: Vector3 = p.get("mouth_pos", p["pos"])
+				p["pos"] = (p["pos"] as Vector3).lerp(mp, clampf(dt * 12.0, 0.0, 1.0))
+				pnode_s.position = p["pos"]
+			continue
 		p["age"] = float(p["age"]) + dt
 		var ppos: Vector3 = p["pos"]
 		var cur: Vector3 = get_water_current(ppos)

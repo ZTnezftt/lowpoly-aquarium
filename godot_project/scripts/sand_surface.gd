@@ -3,6 +3,7 @@ extends RefCounted
 const Heightfield = preload("res://scripts/sand_heightfield.gd")
 const Contact = preload("res://scripts/stone_contact.gd")
 var contacts: Array[Contact] = []
+var substrate_type := 0  # 0=细沙, 1=水草泥 (ADA), 2=矮珍珠草坪 (Carpet over ADA)
 var mesh := ArrayMesh.new()
 var _size := Vector2i.ZERO
 var _vertices := PackedVector3Array()
@@ -46,12 +47,20 @@ func _allocate(w: int, d: int) -> void:
 		_colors[i] = Color(0.28, 0.22, 0.16)
 
 func _wall(offset: int, start: int, step: int, length: int, normal: Vector3) -> int:
+	var c_bot := Color(0.23, 0.16, 0.095)
+	var c_top := Color(0.66, 0.54, 0.37)
+	if substrate_type == 1:
+		c_bot = Color(0.085, 0.065, 0.050)
+		c_top = Color(0.185, 0.145, 0.110)
+	elif substrate_type == 2:
+		c_bot = Color(0.085, 0.065, 0.050)
+		c_top = Color(0.205, 0.175, 0.115)
 	for k in range(length + 1):
 		var point := _vertices[start + k * step]
 		_vertices[offset] = Vector3(point.x, 0, point.z)
 		_vertices[offset + 1] = point
-		_colors[offset] = Color(0.23, 0.16, 0.095)
-		_colors[offset + 1] = Color(0.66, 0.54, 0.37)
+		_colors[offset] = c_bot
+		_colors[offset + 1] = c_top
 		_normals[offset] = normal
 		_normals[offset + 1] = normal
 		offset += 2
@@ -91,9 +100,21 @@ func rebuild(field: Heightfield, detail: int = 2) -> void:
 			var h := heights[i]
 			_vertices[i] = Vector3(x * dx - field.sand_w * 0.5, h, z * dz - field.sand_d * 0.5)
 			_normals[i] = Vector3(-sx, 1.0, -sz).normalized()
-			_colors[i] = Color(0.76, 0.66, 0.49).lerp(Color(0.90, 0.84, 0.68), clampf((h - 0.06) * 2.8, 0.0, 1.0))
-			if not shade.is_empty() and shade[i] > 0.0:
-				_colors[i] = _colors[i].lerp(Color(0.32, 0.22, 0.13), shade[i]*0.62)
+			var h_t := clampf((h - 0.06) * 2.8, 0.0, 1.0)
+			if substrate_type == 1:
+				# ADA Amazonia dark earthy aquasoil
+				_colors[i] = Color(0.145, 0.112, 0.085).lerp(Color(0.235, 0.188, 0.145), h_t)
+				if not shade.is_empty() and shade[i] > 0.0:
+					_colors[i] = _colors[i].lerp(Color(0.065, 0.048, 0.036), shade[i] * 0.65)
+			elif substrate_type == 2:
+				# Dwarf baby tears (矮珍珠) lush velvety carpet rooted in ADA aquasoil
+				_colors[i] = Color(0.18, 0.39, 0.11).lerp(Color(0.35, 0.61, 0.16), h_t)
+				if not shade.is_empty() and shade[i] > 0.0:
+					_colors[i] = _colors[i].lerp(Color(0.11, 0.18, 0.07), shade[i] * 0.62)
+			else:
+				_colors[i] = Color(0.76, 0.66, 0.49).lerp(Color(0.90, 0.84, 0.68), h_t)
+				if not shade.is_empty() and shade[i] > 0.0:
+					_colors[i] = _colors[i].lerp(Color(0.32, 0.22, 0.13), shade[i]*0.62)
 	var top := heights.size()
 	var offset := _wall(top, 0, 1, w, Vector3.FORWARD)
 	offset = _wall(offset, w, stride, d, Vector3.RIGHT)

@@ -9,7 +9,9 @@ const DIM := Color("9fbec9")
 const INK := Color("e7f7fa")
 const CLASSICS := {"clownfish":"小丑鱼","guppy":"孔雀鱼","tetra":"霓虹灯鱼","angelfish":"神仙鱼","goldfish":"琉金金鱼","betta":"斗鱼","bluetang":"蓝吊","yellowtang":"黄吊","discus":"七彩神仙","koicarp":"锦鲤"}
 const Coral = preload("res://scripts/coral_anemone_pack.gd")
+const DwarfBabyTears = preload("res://scripts/dwarf_baby_tears.gd")
 const Designer = preload("res://scripts/aquascape_designer.gd")
+const ThemeUI = preload("res://scripts/ui/ui_theme.gd")
 const INVERTEBRATES := {
 	"cherry_shrimp":"极火樱花虾", "crystal_shrimp":"水晶红白虾", "blue_bolt_shrimp":"蓝金刚虾",
 	"fiddler_crab":"招潮蟹", "vampire_crab":"吸血鬼蟹", "pom_pom_crab":"拳击蟹",
@@ -25,7 +27,8 @@ var styles := preload("res://scripts/model_styles.gd").new()
 var categories := {}
 var plants := {}
 var colonies := {}
-var category := OptionButton.new()
+var category_group := "全部"
+var category_chips := {}
 var fine: Button
 var low: Button
 var world
@@ -38,15 +41,7 @@ var search := LineEdit.new()
 var title := Label.new()
 var caption := Label.new()
 var status := Label.new()
-var qty := Label.new()
 var counter := Label.new()
-var add: Button
-var minus: Button
-var minus_5: Button
-var plus: Button
-var plus_5: Button
-var remove_btn: Button
-var remove_all: Button
 var spin: Button
 var still: Button
 var critter_clock := 0.0
@@ -60,7 +55,6 @@ var heading := 0.0
 var tilt := 0.0
 var zoom := 1.0
 var frame_height := 1.04
-var amount := 1
 var last_paused := false
 var last_disabled := false
 var active := false
@@ -110,6 +104,7 @@ func _button(parent: Control, text: String, callback: Callable, primary := false
 
 func setup(host) -> void:
 	world = host
+	theme = ThemeUI.build_theme()
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	last_paused = get_tree().paused
@@ -131,7 +126,7 @@ func setup(host) -> void:
 			names[id] = EXOTICS[id]
 			categories[id] = "奇趣生物"
 	for entry in Designer.PLANT_ASSETS:
-		var id: String = entry.coral_kind if entry.has("coral_kind") else entry.path.get_file().get_basename().trim_prefix("detail_")
+		var id: String = entry.coral_kind if entry.has("coral_kind") else (entry.plant_kind if entry.has("plant_kind") else entry.path.get_file().get_basename().trim_prefix("detail_"))
 		names[id] = entry.name.get_slice(" ",0)
 		categories[id] = "珊瑚与海葵" if entry.has("coral_kind") else "水草"
 		plants[id] = entry
@@ -146,29 +141,38 @@ func setup(host) -> void:
 	var outer := MarginContainer.new()
 	add_child(outer)
 	outer.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-	for edge in ["top","bottom","left","right"]: outer.add_theme_constant_override("margin_"+edge,22)
+	for edge in ["top","bottom","left","right"]: outer.add_theme_constant_override("margin_"+edge,28)
 	var body := _row(outer)
-	body.add_theme_constant_override("separation",22)
+	body.add_theme_constant_override("separation",26)
 	var side := VBoxContainer.new()
-	side.custom_minimum_size.x = 256
-	side.add_theme_constant_override("separation",9)
+	side.custom_minimum_size.x = 296
+	side.add_theme_constant_override("separation",12)
 	body.add_child(side)
 	var head := _row(side)
-	_label(head,Label.new(),"生物图鉴",24,INK)
+	_label(head,Label.new(),"生物与造景图鉴",22,INK)
 	_space(head)
-	_label(head,counter,"%d 种" % ids.size(),15,MINT)
+	_label(head,counter,"%d 种" % ids.size(),14,MINT)
 	side.add_child(search)
-	search.placeholder_text = "搜索生物"
+	search.placeholder_text = "搜索名称…"
 	search.clear_button_enabled = true
-	search.custom_minimum_size.y = 42
-	search.add_theme_stylebox_override("normal",_style(Color("102c39")))
+	search.custom_minimum_size.y = 40
 	search.text_changed.connect(_filter)
-	side.add_child(category)
-	category.custom_minimum_size.y = 38
-	category.add_theme_stylebox_override("normal",_style(Color("183848")))
-	category.add_item("全部生物")
-	for group in ["鱼类","虾蟹螺","奇趣生物","珊瑚与海葵","水草"]: category.add_item(group)
-	category.item_selected.connect(func(_idx): _filter(search.text))
+	var chip_flow := HFlowContainer.new()
+	chip_flow.add_theme_constant_override("h_separation", 8)
+	chip_flow.add_theme_constant_override("v_separation", 8)
+	side.add_child(chip_flow)
+	category_chips.clear()
+	for grp in ["全部","鱼类","虾蟹螺","奇趣生物","珊瑚与海葵","水草"]:
+		var gname: String = grp
+		var cb := ThemeUI.make_button(chip_flow, gname, func() -> void:
+			category_group = gname
+			for k in category_chips:
+				category_chips[k].set_pressed_no_signal(k == gname)
+			_filter(search.text)
+		, "chip", 13)
+		cb.toggle_mode = true
+		cb.button_pressed = (gname == category_group)
+		category_chips[gname] = cb
 	side.add_child(scroll)
 	scroll.size_flags_vertical = SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -213,41 +217,12 @@ func setup(host) -> void:
 	still = _button(tools,"静止观察",func(): spin.button_pressed = false)
 	still.toggle_mode = true
 	_button(tools,"复位  R",_reset)
-	_space(tools)
+	_label(tools,status,"",14,DIM)
+	status.size_flags_horizontal = SIZE_EXPAND_FILL
+	status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	status.clip_text = true
 	_button(tools,"上一种",_cycle.bind(-1))
 	_button(tools,"下一种",_cycle.bind(1))
-	var action := _row(main)
-	_label(action,status,"",15,DIM)
-	status.size_flags_horizontal = SIZE_EXPAND_FILL
-	status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	minus_5 = _button(action,"-5",_change.bind(-5))
-	minus_5.custom_minimum_size = Vector2(46,44)
-	minus = _button(action,"−",_change.bind(-1))
-	minus.custom_minimum_size = Vector2(42,44)
-	_label(action,qty,"",18,INK)
-	qty.custom_minimum_size.x = 64
-	qty.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	plus = _button(action,"+",_change.bind(1))
-	plus.custom_minimum_size = Vector2(42,44)
-	plus_5 = _button(action,"+5",_change.bind(5))
-	plus_5.custom_minimum_size = Vector2(46,44)
-	remove_all = _button(action,"清空",_remove_all)
-	remove_all.custom_minimum_size = Vector2(72,48)
-	remove_all.tooltip_text = "移出缸内全部该物种"
-	for state in ["normal","hover","pressed","hover_pressed"]:
-		var col := Color("3c1f27") if state == "normal" else Color("522934")
-		remove_all.add_theme_stylebox_override(state,_style(col))
-		remove_all.add_theme_color_override("font_"+state+"_color",Color("f5c2ca"))
-	remove_all.add_theme_color_override("font_color",Color("f5c2ca"))
-	remove_btn = _button(action,"移出",_remove)
-	remove_btn.custom_minimum_size = Vector2(92,48)
-	for state in ["normal","hover","pressed","hover_pressed"]:
-		var col := Color("5c2832") if state == "normal" else Color("74333f")
-		remove_btn.add_theme_stylebox_override(state,_style(col))
-		remove_btn.add_theme_color_override("font_"+state+"_color",Color("ffe2e6"))
-	remove_btn.add_theme_color_override("font_color",Color("ffe2e6"))
-	add = _button(action,"放入鱼缸",_release,true)
-	add.custom_minimum_size = Vector2(124,48)
 	_select(ids[0])
 
 func _build_stage(parent: Control) -> void:
@@ -314,16 +289,13 @@ func _filter(text: String) -> void:
 	var matches := 0
 	for id in ids:
 		var ok: bool = text.strip_edges().is_empty() or text.strip_edges() in names[id] or text.strip_edges().to_lower() in id
-		ok = ok and (category.selected == 0 or categories[id] == category.get_item_text(category.selected))
+		ok = ok and (category_group == "全部" or categories[id] == category_group)
 		buttons[id].visible = ok
 		if ok: matches += 1
 	counter.text = "%d 种" % matches
 	scroll.scroll_vertical = 0
-	add.disabled = matches == 0
-	remove_btn.disabled = matches == 0
-	remove_all.disabled = matches == 0
 	if matches == 0:
-		status.text = "没有匹配生物，请修改搜索词"
+		status.text = "没有匹配条目，请修改搜索词"
 	elif not buttons[selected].visible:
 		_cycle(1)
 	else:
@@ -342,7 +314,6 @@ func _select(id: String) -> void:
 	critter_clock = 0.0
 	still.visible = id.ends_with("_shrimp") or id.ends_with("_crab") or id.ends_with("_snail")
 	for key in buttons: buttons[key].set_pressed_no_signal(key == id)
-	amount = 1
 	_build_model()
 	_change(0)
 	_reset()
@@ -412,6 +383,9 @@ func _build_model() -> void:
 		var entry: Dictionary = plants[id]
 		if entry.has("coral_kind"):
 			asset = Coral.build(id,styles.detailed)
+		elif entry.has("plant_kind"):
+			asset = DwarfBabyTears.build(styles.detailed)
+			world._apply_caustics_recursive(asset,entry.sway,0.68,false)
 		else:
 			asset = load(entry.path).instantiate()
 			world._apply_caustics_recursive(asset,entry.sway,0.68,false)
@@ -468,70 +442,14 @@ func _releasable() -> bool:
 func _unit() -> String:
 	return "尾" if categories[selected] == "鱼类" or selected.ends_with("_shrimp") or selected == "axolotl" else "只"
 
-func _change(delta: int) -> void:
-	var fish: bool = _releasable()
-	for control in [minus_5,minus,qty,plus,plus_5,remove_all,remove_btn,add]: control.visible = fish
-	if not fish:
-		status.text = "可在造景模式中添加" if selected in plants and selected != "reef" else "缸内预设生物  ·  仅供观察"
+func _change(_delta: int) -> void:
+	if selected.is_empty():
 		return
-	var is_ray := selected == "ray"
-	minus_5.visible = not is_ray
-	plus_5.visible = not is_ray
-	remove_all.visible = not is_ray
-	var cap := 1 if is_ray else 99
-	amount = clampi(amount + delta,1,cap)
-	minus.disabled = amount <= 1
-	minus_5.disabled = amount <= 1
-	plus.disabled = amount >= cap
-	plus_5.disabled = amount >= cap
-	var stock: int = world.stock_count(selected)
-	remove_btn.disabled = stock <= 0
-	remove_all.disabled = stock <= 0
-	add.disabled = is_ray and stock >= 1
-	qty.text = "%d %s" % [amount,_unit()]
-	if is_ray:
-		status.text = "普通缸专属 · 需空砂面，限一尾 · 缸内 %d 尾" % stock
+	if _releasable():
+		var stock: int = world.stock_count(selected)
+		status.text = "当前缸内 %d %s  ·  可在「布置鱼缸 → 生物」中投放或调整" % [stock, _unit()]
 	else:
-		status.text = "不限数量 · 可增减调整，自动随鱼缸保存"
-
-func _release() -> void:
-	if not _releasable() or add.disabled: return
-	var error: String = world.release_fish(selected,amount)
-	if not error.is_empty():
-		status.text = error
-		return
-	_update_list()
-	_refresh_caption()
-	_change(0)
-	status.text = "已放入 %d %s%s · 缸内共 %d %s" % [amount,_unit(),names[selected],world.stock_count(selected),_unit()]
-
-func _remove() -> void:
-	if not _releasable() or remove_btn.disabled: return
-	var before: int = world.stock_count(selected)
-	var to_remove: int = mini(amount, before)
-	if to_remove <= 0: return
-	var error: String = world.remove_fish(selected, to_remove)
-	if not error.is_empty():
-		status.text = error
-		return
-	_update_list()
-	_refresh_caption()
-	_change(0)
-	var after: int = world.stock_count(selected)
-	status.text = "已移出 %d %s%s · 缸内剩余 %d %s" % [before - after,_unit(),names[selected],after,_unit()]
-
-func _remove_all() -> void:
-	if not _releasable() or remove_all.disabled: return
-	var before: int = world.stock_count(selected)
-	if before <= 0: return
-	var error: String = world.remove_fish(selected, before)
-	if not error.is_empty():
-		status.text = error
-		return
-	_update_list()
-	_refresh_caption()
-	_change(0)
-	status.text = "已清空全部 %d %s%s" % [before,_unit(),names[selected]]
+		status.text = "可在「布置鱼缸 → 造景」中摆放" if (selected in plants and selected != "reef") else "缸内预设造景组合  ·  仅供观察"
 
 func _reset() -> void:
 	spin.button_pressed = false

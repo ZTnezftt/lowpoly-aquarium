@@ -5,6 +5,7 @@ const TidalRoutes = preload("res://scripts/ai/tidal_routes.gd")
 const ShelfArc = preload("res://scripts/ai/shelf_traversal.gd")
 const Species = preload("res://scripts/ai/species.gd")
 const ForageBrain = preload("res://scripts/ai/forage_brain.gd")
+const Hunger = preload("res://scripts/ai/hunger.gd")
 
 const CritterSurface = preload("res://scripts/critter_surface.gd")
 
@@ -99,6 +100,10 @@ class GlassTrip:
 	var base := 0.0
 	var end_base := 0.0
 	var top := 0.0
+	var is_algae_trip := false
+	var target_pos := Vector3.ZERO
+	var start_pos := Vector3.ZERO
+	var recheck_t := 0.0
 
 
 class SnailAgent:
@@ -595,7 +600,7 @@ func _step_directed_snail(s: SnailAgent, dt: float, water_y: float) -> bool:
 			next.x = minf(TIDAL_DROP_X - 0.06, next.x)
 		next.y = env.sand_y(next.x, next.z)
 		s.pos = next
-		s.smooth_up = s.smooth_up.slerp(env.sand_normal(next.x, next.z), 1.0 - exp(-dt * 6.0)).normalized()
+		s.smooth_up = s.smooth_up.lerp(env.sand_normal(next.x, next.z), 1.0 - exp(-dt * 6.0)).normalized()
 		_apply_surface_transform(s.root, s.pos, s.yaw, s.smooth_up, s.scale_factor)
 		return true
 
@@ -614,7 +619,7 @@ func _step_directed_snail(s: SnailAgent, dt: float, water_y: float) -> bool:
 			var step_len := minf(to_entry.length(), pace * align * dt)
 			var next_xz := here + to_entry.normalized() * step_len
 			s.pos = Vector3(next_xz.x, env.sand_y(next_xz.x, next_xz.y), next_xz.y)
-			s.smooth_up = s.smooth_up.slerp(env.sand_normal(s.pos.x, s.pos.z), 1.0 - exp(-dt * 6.0)).normalized()
+			s.smooth_up = s.smooth_up.lerp(env.sand_normal(s.pos.x, s.pos.z), 1.0 - exp(-dt * 6.0)).normalized()
 			_apply_surface_transform(s.root, s.pos, s.yaw, s.smooth_up, s.scale_factor)
 			return true
 		var want_yaw := PI * 0.5 if going_up else -PI * 0.5
@@ -949,6 +954,17 @@ func _compute_obstacle_repulsion(pos: Vector3, clearance: float) -> Vector2:
 
 # Treat the floor and a pane as two local surfaces sharing a horizontal edge.
 # A trip has two parallel lanes joined by a semicircle on the glass.
+func _collect_claimed_algae(exclude) -> Array:
+	var claimed: Array = []
+	for s in _snails:
+		if s != exclude and s.glass.active and s.glass.is_algae_trip:
+			claimed.append({"outward": s.glass.outward, "pos": s.glass.target_pos})
+	for p in _plecos:
+		if p != exclude and p.glass.active and p.glass.is_algae_trip:
+			claimed.append({"outward": p.glass.outward, "pos": p.glass.target_pos})
+	return claimed
+
+
 func _plan_glass(a, tidal: bool, water: float, hx: float, hz: float) -> bool:
 	var g: GlassTrip = a.glass
 	var fish := a is PlecoAgent
@@ -959,54 +975,109 @@ func _plan_glass(a, tidal: bool, water: float, hx: float, hz: float) -> bool:
 	start.y = 0
 	if tidal and start.x > TIDAL_DROP_X - 0.26: return false
 	var best := INF
-	for outward in [Vector3.RIGHT, Vector3.LEFT, Vector3.BACK, Vector3.FORWARD]:
-		if tidal and outward == Vector3.RIGHT: continue
-		var gap: float = (hx if outward.x else hz) - start.dot(outward) - 0.001
-		if gap >= best or gap < pad: continue
-		var edge: Vector3 = start + outward * gap
-		var side: Vector3 = Vector3.UP.cross(outward)
-		if side.dot(edge) > 0: side = -side
-		for direction in [side, -side]:
-			var exit: Vector3 = edge + direction * radius * 2
-			var lane_limit := (hz if outward.x else hx) - pad - 0.035
-			if maxf(absf(edge.dot(side)),absf(exit.dot(side))) > lane_limit: continue
-			if tidal and exit.x > TIDAL_DROP_X - 0.24: continue
-			var base: float = _world.habitat.sand_y(edge.x,edge.z)
-			var end_base: float = _world.habitat.sand_y(exit.x,exit.z)
-			var ceiling := limit - pad - radius - 0.045
-			if ceiling < maxf(base,end_base) + pad + 0.06: continue
-			# Check both floor lanes before committing, including the filter intake.
-			var clear := true
-			var steps := ceili(gap / 0.065)
-			for i in range(steps + 1):
-				var probe := start.lerp(edge,float(i)/steps)
-				if _compute_obstacle_repulsion(probe,pad).length_squared() > 0.01:
-					clear = false
+	var planned_algae := false
+	var algae_patch := {}
+	if _world and _world.get("wall_algae") != null and Hunger.wants_food(a.forage, 0.9):
+		algae_patch = _world.wall_algae.find_best_patch(a.pos, tidal, limit, TIDAL_DROP_X, _collect_claimed_algae(a))
+
+	# 1. Try targeted algae trip directly under the patch first (walks diagonally to wall foot).
+	if not algae_patch.is_empty():
+		var outward: Vector3 = algae_patch["outward"]
+		if not (tidal and outward == Vector3.RIGHT):
+			var ppos: Vector3 = algae_patch["pos"]
+			var side: Vector3 = Vector3.UP.cross(outward)
+			var edge := Vector3(
+				outward.x * (hx - 0.001) if outward.x != 0.0 else clampf(ppos.x, -hx + pad + 0.05, hx - pad - 0.05),
+				0.0,
+				outward.z * (hz - 0.001) if outward.z != 0.0 else clampf(ppos.z, -hz + pad + 0.05, hz - pad - 0.05)
+			)
+			var foot := edge - outward * pad
+			var walk_len := Vector2(foot.x - start.x, foot.z - start.z).length()
+			var nearest_wall := minf(minf(hx - start.x, hx + start.x), minf(hz - start.z, hz + start.z))
+			if walk_len >= 0.02 and walk_len <= minf(1.6, nearest_wall + 0.45):
+				if side.dot(edge) > 0: side = -side
+				for direction in [side, -side]:
+					var exit: Vector3 = edge + direction * radius * 2
+					var lane_limit := (hz if outward.x else hx) - pad - 0.035
+					if maxf(absf(edge.dot(side)), absf(exit.dot(side))) > lane_limit: continue
+					if tidal and exit.x > TIDAL_DROP_X - 0.24: continue
+					var base: float = _world.habitat.sand_y(edge.x, edge.z)
+					var end_base: float = _world.habitat.sand_y(exit.x, exit.z)
+					var ceiling := limit - pad - radius - 0.045
+					if ceiling < maxf(base, end_base) + pad + 0.06: continue
+					var clear := true
+					var steps := maxi(2, ceili(walk_len / 0.08))
+					for i in range(steps + 1):
+						var probe := start.lerp(foot, float(i) / steps)
+						if _compute_obstacle_repulsion(probe, pad).length_squared() > 0.01:
+							clear = false
+							break
+					if not clear: continue
+					best = walk_len + pad
+					g.outward = outward
+					g.side = direction
+					g.edge = edge
+					g.base = base
+					g.end_base = end_base
+					g.top = clampf(ppos.y + 0.06, maxf(base, end_base) + pad + 0.08, ceiling)
+					g.target_pos = ppos
+					planned_algae = true
 					break
-			for i in 5:
-				var probe: Vector3 = exit - outward * 0.055 * i
-				if _compute_obstacle_repulsion(probe,pad).length_squared() > 0.01:
-					clear = false
-					break
-			if not clear: continue
-			best = gap
-			g.outward = outward
-			g.side = direction
-			g.edge = edge
-			g.base = base
-			g.end_base = end_base
-			g.top = minf(ceiling,maxf(base,end_base) + _rng.randf_range(0.32,0.72))
-			break
+
+	# 2. Natural casual wall-climbing fallback (snails & plecos climb glass anytime even without algae!).
+	if not planned_algae:
+		for outward in [Vector3.RIGHT, Vector3.LEFT, Vector3.BACK, Vector3.FORWARD]:
+			if tidal and outward == Vector3.RIGHT: continue
+			var gap: float = (hx if outward.x else hz) - start.dot(outward) - 0.001
+			if gap >= best or gap < pad: continue
+			var edge: Vector3 = start + outward * gap
+			var side: Vector3 = Vector3.UP.cross(outward)
+			if side.dot(edge) > 0: side = -side
+			for direction in [side, -side]:
+				var exit: Vector3 = edge + direction * radius * 2
+				var lane_limit := (hz if outward.x else hx) - pad - 0.035
+				if maxf(absf(edge.dot(side)),absf(exit.dot(side))) > lane_limit: continue
+				if tidal and exit.x > TIDAL_DROP_X - 0.24: continue
+				var base: float = _world.habitat.sand_y(edge.x,edge.z)
+				var end_base: float = _world.habitat.sand_y(exit.x,exit.z)
+				var ceiling := limit - pad - radius - 0.045
+				if ceiling < maxf(base,end_base) + pad + 0.06: continue
+				var clear := true
+				var steps := ceili(gap / 0.065)
+				for i in range(steps + 1):
+					var probe := start.lerp(edge,float(i)/steps)
+					if _compute_obstacle_repulsion(probe,pad).length_squared() > 0.01:
+						clear = false
+						break
+				for i in 5:
+					var probe: Vector3 = exit - outward * 0.055 * i
+					if _compute_obstacle_repulsion(probe,pad).length_squared() > 0.01:
+						clear = false
+						break
+				if not clear: continue
+				best = gap
+				g.outward = outward
+				g.side = direction
+				g.edge = edge
+				g.base = base
+				g.end_base = end_base
+				g.top = minf(ceiling,maxf(base,end_base) + _rng.randf_range(0.32,0.72))
+				g.target_pos = Vector3.ZERO
+				break
+
 	if best == INF: return false
 	g.size = Vector2(hx,hz)
 	g.tidal = tidal
 	g.radius = radius
 	g.pad = pad
 	g.gap = best
+	g.start_pos = start
+	g.is_algae_trip = planned_algae
+	g.recheck_t = 0.4
 	g.distance = 0
-	g.pause = _rng.randf_range(0.8,4.8)
-	g.stop_at = _rng.randf_range(0.18,0.94)
-	g.pace = _rng.randf_range(0.78,1.12)
+	g.pause = _rng.randf_range(1.2, 3.0) if planned_algae else _rng.randf_range(0.8, 4.8)
+	g.stop_at = 0.85 if planned_algae else _rng.randf_range(0.18, 0.94)
+	g.pace = _rng.randf_range(0.85, 1.15)
 	g.active = true
 	return true
 
@@ -1023,20 +1094,46 @@ func _step_glass(a, dt: float, tidal: bool, water: float, hx: float, hz: float) 
 		a.pos.y = _world.habitat.sand_y(a.pos.x,a.pos.z)
 		a.smooth_up = Vector3.UP
 	if not g.active:
-		g.wait -= dt
+		Hunger.tick(a.forage, dt)
+		var algae_boost := 2.4 if (_world and _world.get("wall_algae") != null and Hunger.wants_food(a.forage, 0.9) and _world.wall_algae.total_algae() > 0.5) else 1.0
+		g.wait -= dt * algae_boost
 		if g.wait > 0 or (fish and a.state != "rest"): return false
-		g.wait = _rng.randf_range(6,12)
+		g.wait = _rng.randf_range(4.0, 9.0)
 		if not _plan_glass(a,tidal,water,hx,hz): return false
 
 	var speed: float = 0.18 if fish else a.base_speed * 1.35
 	speed *= g.pace
-	var yaw := atan2(g.outward.x,g.outward.z)
-	var approach := g.gap - g.pad
+	var approach := maxf(0.001, g.gap - g.pad)
 	var climb := approach + PI * 0.5 * g.pad
-	var turn := climb + g.top - g.base - g.pad
+	var turn := climb + maxf(0.01, g.top - g.base - g.pad)
 	var descent := turn + PI * g.radius
-	var landing := descent + g.top - g.end_base - g.pad
+	var landing := descent + maxf(0.01, g.top - g.end_base - g.pad)
 	var floor_start := landing + PI * 0.5 * g.pad
+
+	# Dynamic recheck for algae trips: abort on floor or smoothly U-turn on glass
+	# if another critter ate the patch or this critter is already satiated.
+	if g.is_algae_trip and _world and _world.get("wall_algae") != null:
+		g.recheck_t -= dt
+		if g.recheck_t <= 0.0:
+			g.recheck_t = 0.40
+			var rem_mass: float = _world.wall_algae.sample_mass(g.outward, g.target_pos, 0.10)
+			var still_hungry: bool = Hunger.wants_food(a.forage, 0.5)
+			if rem_mass < _world.wall_algae.DEPLETED_MASS or not still_hungry:
+				if g.distance < approach:
+					g.active = false
+					g.wait = 1.5
+					return false
+				elif g.distance >= climb and g.distance < turn:
+					g.top = maxf(g.base + g.pad + 0.04, a.pos.y)
+					g.pause = 0.0
+					turn = climb + maxf(0.01, g.top - g.base - g.pad)
+					descent = turn + PI * g.radius
+					landing = descent + maxf(0.01, g.top - g.end_base - g.pad)
+					floor_start = landing + PI * 0.5 * g.pad
+
+	var foot_pt := g.edge - g.outward * g.pad
+	var approach_dir := Vector2(foot_pt.x - g.start_pos.x, foot_pt.z - g.start_pos.z)
+	var yaw := atan2(approach_dir.x, approach_dir.y) if (g.distance < approach and approach_dir.length_squared() > 0.0004) else atan2(g.outward.x, g.outward.z)
 	var moving := true
 	if g.distance == 0:
 		a.yaw = rotate_toward(a.yaw,yaw,dt * (3.0 if fish else 0.55))
@@ -1055,7 +1152,13 @@ func _step_glass(a, dt: float, tidal: bool, water: float, hx: float, hz: float) 
 	if d < approach or d >= floor_start:
 		var returning := d >= floor_start
 		var inset := g.pad + d - floor_start if returning else g.gap - d
-		var pos := edge - g.outward * inset
+		var pos: Vector3
+		if returning:
+			pos = edge - g.outward * inset
+		else:
+			var frac := clampf(d / approach, 0.0, 1.0)
+			pos = g.start_pos.lerp(foot_pt, frac)
+			a.yaw = rotate_toward(a.yaw, atan2(g.outward.x, g.outward.z) if frac > 0.78 else yaw, dt * (3.0 if fish else 1.2))
 		var ground: float = _world.habitat.sand_y(pos.x,pos.z)
 		var blend := smoothstep(g.pad,g.pad+0.08,inset)
 		pos.y = lerpf(g.end_base if returning else g.base, ground, blend)
@@ -1094,6 +1197,11 @@ func _step_glass(a, dt: float, tidal: bool, water: float, hx: float, hz: float) 
 			a.pos = edge + Vector3.UP * (g.top - (d-descent))
 		a.smooth_up = normal
 		a.root.transform = Transform3D(Basis(normal.cross(forward),normal,forward).scaled(Vector3.ONE*a.scale_factor),a.pos)
+		if d >= climb and d < landing and _world and _world.get("wall_algae") != null:
+			var graze_r := 0.095 if fish else 0.072
+			var eaten: float = _world.wall_algae.graze_at(g.outward, a.pos, graze_r)
+			if eaten > 0.0:
+				Hunger.on_eat(a.forage, clampf(eaten * 0.25, 0.04, 0.30))
 	if fish:
 		a.hover_y = 0.0
 		a.current_speed = speed if moving else 0.0
@@ -1165,7 +1273,7 @@ func _retreat_snail(s: SnailAgent, dt: float, water: float) -> void:
 	next.y = _world.habitat.sand_y(next.x,next.z)
 	s.pos = next
 	var up: Vector3 = _world.habitat.sand_normal(next.x,next.z)
-	s.smooth_up = s.smooth_up.slerp(up,1.0-exp(-dt*6.0))
+	s.smooth_up = s.smooth_up.lerp(up,1.0-exp(-dt*6.0)).normalized()
 	_apply_surface_transform(s.root,s.pos,s.yaw,s.smooth_up,s.scale_factor)
 	if at_rim and alignment > 0.99999:
 		s.descent = 0.0
@@ -1203,10 +1311,10 @@ func _descend_shelf(s: SnailAgent, dt: float, pace: float) -> void:
 	s.smooth_up = Vector3(-sin(angle),cos(angle),0)
 	if d < bend:
 		var up: Vector3 = _world.habitat.sand_normal(TIDAL_DROP_X,s.pos.z)
-		s.smooth_up = up.slerp(Vector3.LEFT,d/bend)
+		s.smooth_up = up.lerp(Vector3.LEFT,d/bend).normalized()
 	elif d >= flat:
 		var up: Vector3 = _world.habitat.sand_normal(s.pos.x,s.pos.z)
-		s.smooth_up = Vector3.UP.slerp(up,smoothstep(flat,flat+0.07,d))
+		s.smooth_up = Vector3.UP.lerp(up,smoothstep(flat,flat+0.07,d)).normalized()
 	var right := Vector3.BACK.slide(s.smooth_up).normalized()
 	var forward := right.cross(s.smooth_up)
 	s.root.transform = Transform3D(Basis(right,s.smooth_up,forward).scaled(Vector3.ONE*s.scale_factor),s.pos)
@@ -1292,7 +1400,7 @@ func _step_snail(s: SnailAgent, dt: float, is_tidal: bool, water_y: float, half_
 			s.pos.x = TIDAL_DROP_X - 0.14
 
 	var new_sand_y: float = _world.habitat.sand_y(s.pos.x, s.pos.z)
-	s.pos.y = lerpf(s.pos.y, new_sand_y, clampf(dt * 8.0, 0.0, 1.0))
+	s.pos.y = maxf(lerpf(s.pos.y, new_sand_y, clampf(dt * 10.0, 0.0, 1.0)), new_sand_y)
 	var target_up: Vector3 = _world.habitat.sand_normal(s.pos.x, s.pos.z)
 	s.smooth_up = s.smooth_up.lerp(target_up, clampf(dt * 5.0, 0.0, 1.0)).normalized()
 
@@ -1337,7 +1445,7 @@ func _step_forage_snail(s: SnailAgent, dt: float, is_tidal: bool, water_y: float
 			s.target_yaw = atan2(d2.x, d2.y)
 			s.yaw = rotate_toward(s.yaw, s.target_yaw, dt * 0.44)
 		s.pos.y = env.sand_y(s.pos.x, s.pos.z)
-		s.smooth_up = s.smooth_up.slerp(env.sand_normal(s.pos.x, s.pos.z), 1.0 - exp(-dt * 6.0)).normalized()
+		s.smooth_up = s.smooth_up.lerp(env.sand_normal(s.pos.x, s.pos.z), 1.0 - exp(-dt * 6.0)).normalized()
 		_apply_surface_transform(s.root, s.pos, s.yaw, s.smooth_up, s.scale_factor)
 		return true
 	if act != "FOLLOW_ROUTE":
@@ -1380,7 +1488,7 @@ func _step_forage_snail(s: SnailAgent, dt: float, is_tidal: bool, water_y: float
 				next.x = minf(TIDAL_DROP_X - 0.06, next.x)
 		next.y = env.sand_y(next.x, next.z)
 		s.pos = next
-		s.smooth_up = s.smooth_up.slerp(env.sand_normal(next.x, next.z), 1.0 - exp(-dt * 6.0)).normalized()
+		s.smooth_up = s.smooth_up.lerp(env.sand_normal(next.x, next.z), 1.0 - exp(-dt * 6.0)).normalized()
 		_apply_surface_transform(s.root, s.pos, s.yaw, s.smooth_up, s.scale_factor)
 		return true
 	if kind == "CLIMB_UP" or kind == "CLIMB_DOWN":
@@ -1398,7 +1506,7 @@ func _step_forage_snail(s: SnailAgent, dt: float, is_tidal: bool, water_y: float
 			var step_len := minf(to_entry.length(), pace * align * dt)
 			var next_xz := here + to_entry.normalized() * step_len
 			s.pos = Vector3(next_xz.x, env.sand_y(next_xz.x, next_xz.y), next_xz.y)
-			s.smooth_up = s.smooth_up.slerp(env.sand_normal(s.pos.x, s.pos.z), 1.0 - exp(-dt * 6.0)).normalized()
+			s.smooth_up = s.smooth_up.lerp(env.sand_normal(s.pos.x, s.pos.z), 1.0 - exp(-dt * 6.0)).normalized()
 			_apply_surface_transform(s.root, s.pos, s.yaw, s.smooth_up, s.scale_factor)
 			return true
 		var want_yaw := PI * 0.5 if going_up else -PI * 0.5
@@ -1572,7 +1680,7 @@ func _step_pleco(p: PlecoAgent, dt: float, is_tidal: bool, water_y: float, half_
 				target_y = ground_y + p.hover_y
 
 	var y_lerp_rate: float = 4.2 if p.state == "retreat" else 7.5
-	p.pos.y = lerpf(p.pos.y, target_y, clampf(dt * y_lerp_rate, 0.0, 1.0))
+	p.pos.y = maxf(lerpf(p.pos.y, target_y, clampf(dt * y_lerp_rate, 0.0, 1.0)), ground_y + 0.015)
 
 	var target_up: Vector3 = _world.habitat.sand_normal(p.pos.x, p.pos.z)
 	if p.state != "rest":

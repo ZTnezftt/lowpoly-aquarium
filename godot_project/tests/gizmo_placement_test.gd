@@ -68,6 +68,7 @@ func run() -> void:
 	await process_frame
 
 	var d := w.designer
+	d.direct_place_mode = false
 	var cam: Camera3D = w.camera
 	d.start_blank_empty_scene()
 

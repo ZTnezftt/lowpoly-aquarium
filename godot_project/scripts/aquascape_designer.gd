@@ -17,6 +17,10 @@ signal save_requested
 signal load_requested
 signal clear_livestock_requested
 signal default_livestock_requested
+signal ui_state_changed
+
+var use_legacy_panel := false
+var direct_place_mode := true
 
 var world: Node3D
 var shader_caustics: Shader
@@ -24,6 +28,7 @@ var shader_caustics: Shader
 var active := false
 var current_tool := 0  # 0=Sand, 1=Rock, 2=Spline Wood, 3=Plant, 4=Ray
 var sand_mode := 0     # 0=Raise, 1=Lower, 2=Smooth
+var substrate_type := 0  # 0=细沙, 1=水草泥, 2=矮珍珠草坪
 var brush_radius := 0.24
 var smooth_sand_shading := true
 var styles := preload("res://scripts/model_styles.gd").new()
@@ -128,6 +133,7 @@ var grow_lbl: Label
 var apply_btn: Button
 
 const CoralPack = preload("res://scripts/coral_anemone_pack.gd")
+const DwarfBabyTears = preload("res://scripts/dwarf_baby_tears.gd")
 
 const PLANT_ASSETS := [
 	{"name": "苦草 Vallisneria",  "path": "res://assets/models/detail_vallisneria.glb", "sway": 0.044},
@@ -137,6 +143,7 @@ const PLANT_ASSETS := [
 	{"name": "小水榕 Anubias",    "path": "res://assets/models/detail_anubias.glb", "sway": 0.020},
 	{"name": "红蝴蝶 Ludwigia",   "path": "res://assets/models/detail_ludwigia.glb", "sway": 0.038},
 	{"name": "前景矮草 Hairgrass", "path": "res://assets/models/detail_hairgrass.glb", "sway": 0.028},
+	{"name": "矮珍珠草坪 MonteCarlo", "plant_kind": "dwarf_baby_tears", "sway": 0.008},
 	{"name": "奶嘴海葵 Bubble-Tip", "coral_kind": "bubble_anemone", "sway": 0.0},
 	{"name": "火炬珊瑚 Torch",     "coral_kind": "torch_coral",    "sway": 0.0},
 	{"name": "脑珊瑚 Brain",       "coral_kind": "brain_coral",    "sway": 0.0},
@@ -284,6 +291,8 @@ func apply_style(value: bool) -> void:
 	for item in placed_nodes:
 		if item.has_meta("coral_kind"):
 			CoralPack.set_detailed(item, value)
+		elif item.has_meta("plant_kind"):
+			DwarfBabyTears.set_detailed(item, value, self)
 		else:
 			styles.apply(item,item.get_meta("model_kind","plant"))
 	ghost_built_key = ""
@@ -316,6 +325,11 @@ func _rebuild_ghost_mesh() -> void:
 		var cfg: Dictionary = PLANT_ASSETS[plant_idx]
 		if cfg.has("coral_kind"):
 			var inst := CoralPack.build(String(cfg["coral_kind"]), styles.detailed)
+			inst.scale = Vector3.ONE
+			ghost_root.add_child(inst)
+			_apply_ghost_mat_recursive(ghost_root)
+		elif cfg.has("plant_kind"):
+			var inst := DwarfBabyTears.build(styles.detailed)
 			inst.scale = Vector3.ONE
 			ghost_root.add_child(inst)
 			_apply_ghost_mat_recursive(ghost_root)
@@ -382,7 +396,7 @@ func set_active(on: bool) -> void:
 	active = on
 	burrow.underwater = not on
 	if ui_panel:
-		ui_panel.visible = on
+		ui_panel.visible = on and use_legacy_panel
 	if workbench_root:
 		workbench_root.visible = on
 	if brush_ring_mi:
@@ -410,6 +424,15 @@ func set_active(on: bool) -> void:
 		_update_status("左键拖动物件 · 右键旋转视角")
 	else:
 		_clear_spline_markers()
+
+func set_substrate_type(kind: int) -> void:
+	substrate_type = clampi(kind, 0, 1)
+	surface.substrate_type = substrate_type
+	if live_sand_mi and live_sand_mi.material_override is ShaderMaterial:
+		var sm := live_sand_mi.material_override as ShaderMaterial
+		sm.set_shader_parameter("surface_kind", 0 if substrate_type == 0 else 3)
+		sm.set_shader_parameter("roughness_val", 0.84 if substrate_type == 0 else 0.93)
+	_rebuild_sand_geometry()
 
 func set_filter_mode(mode: int) -> void:
 	if filter_choice:
@@ -524,11 +547,26 @@ func _rebuild_sand_geometry() -> void:
 	surface.rebuild(sand,2 if styles.detailed else 1)
 	refine_delay = 0.0
 	sand_dirty = false
+	_rebuild_all_carpets()
+
+func _rebuild_all_carpets() -> void:
+	for item in placed_nodes:
+		if is_instance_valid(item) and item.has_meta("carpet_patches"):
+			DwarfBabyTears.set_detailed(item, styles.detailed, self)
 
 func get_sand_height_at(x: float, z: float) -> float:
 	if tank_mode == 2 and world and world.tidal_tank:
 		return world.tidal_tank.sand_height_at(x, z)
 	return surface.height_at(x, z)
+
+func get_carpet_offset_at(x: float, z: float) -> float:
+	var best := 0.0
+	for item in placed_nodes:
+		if is_instance_valid(item) and item.has_meta("carpet_patches"):
+			var off := DwarfBabyTears.sample_offset(x, z, item.get_meta("carpet_patches"))
+			if off > best:
+				best = off
+	return best
 
 # Exact Ray-Marching against sand heightfield — OR Vertical Camera-Facing Plane for UPWARD Driftwood!
 func _raycast_sand_surface(camera: Camera3D, screen_pos: Vector2) -> Variant:
@@ -735,15 +773,107 @@ func _clear_spline_markers() -> void:
 # --------------------- PLANT PLACEMENT WITH GROWTH SYSTEM --------------------
 func plant_scene(index: int) -> PackedScene:
 	var cfg: Dictionary = PLANT_ASSETS[index]
-	if cfg.has("coral_kind"):
+	if cfg.has("coral_kind") or cfg.has("plant_kind"):
 		return null
 	var path: String = cfg["path"]
 	return load(path) as PackedScene
+
+func _place_or_merge_carpet(pos: Vector3, scale_mul: float, yaw_val: float, sway: float) -> Node3D:
+	var hx: float = sand.sand_w * 0.5
+	var hz: float = sand.sand_d * 0.5
+	var max_x: float = minf(hx - 0.04, -0.06) if tank_mode == 2 else (hx - 0.04)
+	var cx := clampf(pos.x, -hx + 0.04, max_x)
+	var cz := clampf(pos.z, -hz + 0.04, hz - 0.04)
+	var rad := DwarfBabyTears.BASE_RADIUS * clampf(scale_mul, 0.3, 2.5)
+	var new_patch := {
+		"pos": Vector2(cx, cz),
+		"radius": rad,
+		"yaw": yaw_val,
+		"seed": rng.randi_range(1, 9999),
+	}
+	# Find all existing carpet groups touching/overlapping this new patch
+	var neighbors: Array[Node3D] = []
+	for item in placed_nodes:
+		if not is_instance_valid(item) or not item.has_meta("carpet_patches"):
+			continue
+		var patches: Array = item.get_meta("carpet_patches")
+		for ep in patches:
+			var dist := Vector2(cx, cz).distance_to(ep["pos"] as Vector2)
+			if dist <= (float(ep["radius"]) + rad) * 1.18:
+				neighbors.append(item)
+				break
+
+	var host: Node3D
+	var merged: Array = []
+	if not neighbors.is_empty():
+		host = neighbors[0]
+		for nb in neighbors:
+			var ps: Array = nb.get_meta("carpet_patches")
+			for ep in ps:
+				merged.append(ep)
+		# Absorb any additional bridged carpet nodes into the primary host
+		for i in range(1, neighbors.size()):
+			var extra: Node3D = neighbors[i]
+			if selected == extra:
+				_highlight(null)
+			placed_nodes.erase(extra)
+			extra.queue_free()
+		merged.append(new_patch)
+		host.set_meta("carpet_patches", merged)
+		# Move host to end of placed_nodes so Undo targets the latest merged patch
+		placed_nodes.erase(host)
+		placed_nodes.append(host)
+		DwarfBabyTears.set_detailed(host, styles.detailed, self)
+		_update_status("已自动合并矮珍珠草坪（共 %d 块）" % merged.size())
+	else:
+		host = DwarfBabyTears.build(styles.detailed)
+		merged.append(new_patch)
+		host.set_meta("carpet_patches", merged)
+		host.set_meta("tool", 3)
+		var copy := template.duplicate(true) as Template
+		copy.plant_index = plant_idx
+		copy.plant_scale = scale_mul
+		copy.plant_yaw = fposmod(yaw_val, TAU)
+		host.set_meta("template", copy)
+		host.position = Vector3.ZERO
+		host.basis = Basis.IDENTITY
+		host.scale = Vector3.ONE
+		DwarfBabyTears.set_detailed(host, styles.detailed, self)
+		plant_created.emit(host, sway, 0.72)
+		world.add_child(host)
+		placed_nodes.append(host)
+		_update_status("已放置矮珍珠草坪（靠近铺设会自动合并）")
+	_relist()
+	return host
+
+func _restore_carpet_group(patches: Array, plant_index: int) -> Node3D:
+	if patches.is_empty():
+		return null
+	var host := DwarfBabyTears.build(styles.detailed)
+	host.set_meta("carpet_patches", patches.duplicate(true))
+	host.set_meta("tool", 3)
+	var copy := Template.new()
+	copy.plant_index = plant_index
+	copy.plant_scale = 1.0
+	host.set_meta("template", copy)
+	host.position = Vector3.ZERO
+	host.basis = Basis.IDENTITY
+	host.scale = Vector3.ONE
+	DwarfBabyTears.set_detailed(host, styles.detailed, self)
+	plant_created.emit(host, 0.008, 0.72)
+	world.add_child(host)
+	placed_nodes.append(host)
+	return host
 
 func _spawn_plant_asset(pos: Vector3) -> void:
 	var cfg: Dictionary = PLANT_ASSETS[plant_idx]
 	var inst: Node3D
 	var is_coral: bool = cfg.has("coral_kind")
+	var is_proc_plant: bool = cfg.has("plant_kind")
+	if is_proc_plant:
+		var yaw_v: float = template.plant_yaw if fixed_plant_angle else rng.randf_range(0.0, TAU)
+		_place_or_merge_carpet(pos, plant_scale, yaw_v, float(cfg["sway"]))
+		return
 	if is_coral:
 		inst = CoralPack.build(String(cfg["coral_kind"]), styles.detailed)
 	else:
@@ -753,7 +883,7 @@ func _spawn_plant_asset(pos: Vector3) -> void:
 			return
 		inst = ps.instantiate() as Node3D
 	var sy := get_sand_height_at(pos.x, pos.z) if (absf(pos.x) <= sand.sand_w * 0.5 and absf(pos.z) <= sand.sand_d * 0.5) else 0.0
-	inst.position = Vector3(pos.x, sy - 0.01, pos.z)
+	inst.position = Vector3(pos.x, sy - (0.002 if is_proc_plant else 0.01), pos.z)
 	inst.rotation.y = template.plant_yaw if fixed_plant_angle else rng.randf_range(0.0,TAU)
 	var copy := template.duplicate(true) as Template
 	copy.plant_index=plant_idx
@@ -767,7 +897,7 @@ func _spawn_plant_asset(pos: Vector3) -> void:
 		plant_created.emit(inst, float(cfg["sway"]), 0.68)
 	world.add_child(inst)
 	placed_nodes.append(inst)
-	if not is_coral:
+	if not is_coral and not is_proc_plant:
 		styles.apply(inst,"plant")
 	_update_status("已放置 " + String(cfg["name"]))
 
@@ -875,6 +1005,7 @@ func _update_transform_readout() -> void:
 		gizmo_scale_slider.set_value_no_signal(clampf(avg_s, gizmo_scale_slider.min_value, gizmo_scale_slider.max_value))
 	if gizmo_scale_lbl != null:
 		gizmo_scale_lbl.text = "等比缩放  %.2f×" % avg_s
+	ui_state_changed.emit()
 
 func set_gizmo_mode(m: int) -> void:
 	if gizmo:
@@ -935,9 +1066,10 @@ func confirm_staged_placement() -> Node3D:
 	if placed_nodes.is_empty():
 		return null
 	placed = placed_nodes.back()
-	placed.position = target_pos
-	placed.basis = target_basis
-	placed.scale = target_scale
+	if not placed.has_meta("carpet_patches"):
+		placed.position = target_pos
+		placed.basis = target_basis
+		placed.scale = target_scale
 	if placed.has_meta("template"):
 		var tpl: Template = placed.get_meta("template") as Template
 		if placing_tool == 1:
@@ -1165,6 +1297,14 @@ func update_cursor_preview(camera: Camera3D, screen_pos: Vector2) -> void:
 		return
 	if gizmo and gizmo.visible and not gizmo.is_dragging():
 		gizmo.update_hover(camera, screen_pos)
+	if current_tool < 0:
+		brush_ring_mi.visible = false
+		ghost_root.visible = false
+		if ghost_anchor_mi:
+			ghost_anchor_mi.visible = false
+		if gizmo:
+			gizmo.detach()
+		return
 	if current_tool == 5:
 		brush_ring_mi.visible = false
 		ghost_root.visible = false
@@ -1190,7 +1330,11 @@ func update_cursor_preview(camera: Camera3D, screen_pos: Vector2) -> void:
 		if ghost_anchor_mi:
 			ghost_anchor_mi.visible = false
 		if gizmo:
-			gizmo.detach()
+			if selected != null and is_instance_valid(selected):
+				gizmo.attach(_gizmo_pivot_for(selected))
+				gizmo.update_scale(camera)
+			else:
+				gizmo.detach()
 		has_cursor_hit = false
 		return
 	var hp: Vector3 = hit
@@ -1206,17 +1350,32 @@ func update_cursor_preview(camera: Camera3D, screen_pos: Vector2) -> void:
 		_update_brush_ring(hp)
 	else:
 		brush_ring_mi.visible = false
+		var over_gizmo: bool = gizmo != null and gizmo.visible and selected != null and is_instance_valid(selected) and gizmo.pick_handle(camera, screen_pos) != TransformGizmo.Handle.NONE
+		if over_gizmo:
+			ghost_root.visible = false
+			if ghost_anchor_mi:
+				ghost_anchor_mi.visible = false
+			gizmo.attach(_gizmo_pivot_for(selected))
+			gizmo.update_scale(camera)
+			return
 		_rebuild_ghost_mesh()
 		ghost_root.visible = true
 		ghost_root.position = hp
 		if current_tool == 1:
 			ghost_root.position.y = _stone_height(hp)
 		_update_ghost_anchor()
-		gizmo.attach(_gizmo_pivot_for(ghost_root))
-		gizmo.update_scale(camera)
+		if direct_place_mode:
+			if selected != null and is_instance_valid(selected):
+				gizmo.attach(_gizmo_pivot_for(selected))
+				gizmo.update_scale(camera)
+			else:
+				gizmo.detach()
+		else:
+			gizmo.attach(_gizmo_pivot_for(ghost_root))
+			gizmo.update_scale(camera)
 
 func handle_viewport_click(camera: Camera3D, screen_pos: Vector2, is_drag: bool, dt: float) -> bool:
-	if not active:
+	if not active or current_tool < 0:
 		return false
 	# 1. Active gizmo drag takes highest priority
 	if is_drag and gizmo and gizmo.is_dragging():
@@ -1256,29 +1415,17 @@ func handle_viewport_click(camera: Camera3D, screen_pos: Vector2, is_drag: bool,
 				var target: Node3D = ghost_root if ghost_staged else selected
 				gizmo.begin_drag(h, camera, screen_pos, target.position, target.basis, _gizmo_pivot_for(target), target.scale)
 				return true
-		if current_tool in [1, 2, 3, 5] and not ghost_staged:
+		# 3. Only Edit tool (5) picks/selects arbitrary objects; no raw body-drag conflict with 3D Gizmo
+		if current_tool == 5 and not ghost_staged:
 			var picked := _pick(camera, screen_pos)
-			if picked or current_tool == 5:
-				if current_tool != 5:
-					_select_tool(5)
-				_highlight(picked)
-				if picked:
-					var point = drag_plane.intersects_ray(camera.project_ray_origin(screen_pos), camera.project_ray_normal(screen_pos))
-					if point != null:
-						drag_delta = picked.position - point
-						drag_ready = true
-				return true
+			_highlight(picked)
+			return picked != null
 	if current_tool == 5:
-		if is_drag and selected and drag_ready:
-			var point = drag_plane.intersects_ray(camera.project_ray_origin(screen_pos), camera.project_ray_normal(screen_pos))
-			if point != null:
-				_move_selected(point + drag_delta)
-				if gizmo:
-					gizmo.attach(_gizmo_pivot_for(selected))
-				_update_transform_readout()
-		return true
+		return false
 	var hit = _raycast_sand_surface(camera, screen_pos)
 	if hit == null:
+		if not is_drag and direct_place_mode and selected != null:
+			_highlight(null)
 		return false
 	var hp: Vector3 = hit
 	last_cursor_hit = hp
@@ -1296,12 +1443,26 @@ func handle_viewport_click(camera: Camera3D, screen_pos: Vector2, is_drag: bool,
 			return true
 		if current_tool in [1, 2, 3]:
 			_stage_ghost_at(hp)
+			if direct_place_mode:
+				var placed := confirm_staged_placement()
+				if placed != null:
+					_highlight(placed)
+					_update_status("已放置 · 可拖坐标轴微调，或继续点击砂面放置下一件")
 			return true
 	return false
 
 func _undo_last() -> void:
 	if placed_nodes.size() > 0:
-		_highlight(placed_nodes.back())
+		var last_n: Node3D = placed_nodes.back()
+		if is_instance_valid(last_n) and last_n.has_meta("carpet_patches"):
+			var patches: Array = last_n.get_meta("carpet_patches")
+			if patches.size() > 1:
+				patches.pop_back()
+				last_n.set_meta("carpet_patches", patches)
+				DwarfBabyTears.set_detailed(last_n, styles.detailed, self)
+				_update_status("已撤销上一块矮珍珠草坪（剩余 %d 块）" % patches.size())
+				return
+		_highlight(last_n)
 		_delete_object()
 		_update_status("已撤销上一个放置对象")
 
@@ -1384,6 +1545,7 @@ func _relist() -> void:
 		elif kind==3: title=PLANT_ASSETS[item.get_meta("template").plant_index].name.get_slice(" ",0)
 		select_list.add_item("%02d    %s" % [i+1,title])
 	select_list.select(items.find(selected)+1)
+	ui_state_changed.emit()
 
 func _highlight(item: Node3D) -> void:
 	if is_instance_valid(selected):
@@ -1577,7 +1739,7 @@ func open_generator(index: int) -> void:
 		generator.open(template, index)
 
 func _generator_closed(result: Template, index: int) -> void:
-	ui_panel.visible = active
+	ui_panel.visible = active and use_legacy_panel
 	var target := editing
 	editing=null
 	if target and not generator.direct_place and (not result or index==target.get_meta("tool")):

@@ -189,6 +189,12 @@ static func save_tank(world: Node3D, path: String = DEFAULT_PATH) -> bool:
 				entry["y_offset"] = c.y_offset
 				entry["sink"] = c.depth
 				entry["bank"] = c.bank
+		if item.has_meta("carpet_patches"):
+			var cp_arr: Array = []
+			for p in item.get_meta("carpet_patches"):
+				var c2: Vector2 = p["pos"]
+				cp_arr.append({"x": c2.x, "z": c2.y, "r": float(p["radius"]), "y": float(p.get("yaw", 0.0)), "s": int(p.get("seed", 1))})
+			entry["carpet_patches"] = cp_arr
 		placed_data.append(entry)
 
 	var stock_counts: Dictionary = {}
@@ -215,6 +221,7 @@ static func save_tank(world: Node3D, path: String = DEFAULT_PATH) -> bool:
 		"sand_nx": int(d.sand.nx),
 		"sand_nz": int(d.sand.nz),
 		"smooth_sand_shading": bool(d.smooth_sand_shading),
+		"substrate_type": int(d.substrate_type),
 		"sand_heights": heights_arr,
 		"filter_mode": int(world.filter_sys.mode) if world.filter_sys else 0,
 		"filter_flow_enabled": bool(world.filter_flow_enabled),
@@ -297,6 +304,7 @@ static func load_tank(world: Node3D, path: String = DEFAULT_PATH) -> bool:
 		d.sand.sand_d = float(data.get("sand_d", d.sand.sand_d))
 		d.tank_h = clampf(float(data.get("tank_h", d.tank_h)), 0.65, 1.65)
 		d.smooth_sand_shading = bool(data.get("smooth_sand_shading", d.smooth_sand_shading))
+		d.set_substrate_type(int(data.get("substrate_type", 0)))
 		var saved_nx: int = int(data.get("sand_nx", d.sand.nx))
 		var saved_nz: int = int(data.get("sand_nz", d.sand.nz))
 		var raw_heights: Variant = data.get("sand_heights", [])
@@ -394,6 +402,19 @@ static func load_tank(world: Node3D, path: String = DEFAULT_PATH) -> bool:
 			d.fixed_plant_angle = true
 
 			var before_count: int = d.placed_nodes.size()
+			if ed.has("carpet_patches") and ed["carpet_patches"] is Array:
+				var restored_patches: Array = []
+				for raw_p: Variant in (ed["carpet_patches"] as Array):
+					if raw_p is Dictionary:
+						var pd: Dictionary = raw_p
+						restored_patches.append({
+							"pos": Vector2(float(pd.get("x", 0.0)), float(pd.get("z", 0.0))),
+							"radius": float(pd.get("r", 0.175)),
+							"yaw": float(pd.get("y", 0.0)),
+							"seed": int(pd.get("s", 1)),
+						})
+				d._restore_carpet_group(restored_patches, d.plant_idx)
+				continue
 			if tool_id in [1, 2]:
 				d._place_template(pos)
 			elif tool_id == 3:

@@ -1,10 +1,13 @@
 extends RefCounted
 
 const Catalog = preload("res://scripts/fish_showroom.gd")
+const Hunger = preload("res://scripts/ai/hunger.gd")
 const CLICK_SLOP := 6.0
 var active := false
 var target: Node3D
 var species := ""
+var _agent: Dictionary = {}
+var _hud_t := 0.0
 var zoom := 1.0
 var _offset := Vector3.ZERO
 var _span := 0.0
@@ -46,7 +49,7 @@ func setup(w) -> void:
 	_blur.dof_blur_near_enabled = true
 
 
-func _consider(w, node: Node3D, id: String, origin: Vector3, ray: Vector3) -> void:
+func _consider(w, node: Node3D, id: String, origin: Vector3, ray: Vector3, agent: Dictionary = {}) -> void:
 	if not is_instance_valid(node) or not node.is_visible_in_tree(): return
 	var camera: Camera3D = w.camera
 	var pose := node.global_transform
@@ -82,7 +85,7 @@ func _consider(w, node: Node3D, id: String, origin: Vector3, ray: Vector3) -> vo
 		hit = camera.far + miss
 	if hit < _best:
 		_best = hit
-		_candidate = {"node":node,"id":id,"offset":bounds.get_center(),"span":span}
+		_candidate = {"node":node,"id":id,"offset":bounds.get_center(),"span":span,"agent":agent}
 
 
 func press(w, point: Vector2) -> void:
@@ -92,16 +95,16 @@ func press(w, point: Vector2) -> void:
 	_best = INF
 	var origin: Vector3 = w.camera.project_ray_origin(point)
 	var ray: Vector3 = w.camera.project_ray_normal(point)
-	for f in w.fishes: _consider(w,f.node,f.species,origin,ray)
+	for f in w.fishes: _consider(w,f.node,f.species,origin,ray,f)
 	if w.shrimp_colony:
-		for s in w.shrimp_colony._shrimps: _consider(w,s.root,s.variety,origin,ray)
+		for s in w.shrimp_colony._shrimps: _consider(w,s.root,s.variety,origin,ray,s.get("forage", {}))
 	if w.crab_colony:
-		for c in w.crab_colony._crabs: _consider(w,c.root,c.species,origin,ray)
+		for c in w.crab_colony._crabs: _consider(w,c.root,c.species,origin,ray,c.get("forage", {}))
 	if w.bottom_critters:
-		for s in w.bottom_critters._snails: _consider(w,s.root,s.kind,origin,ray)
-		for p in w.bottom_critters._plecos: _consider(w,p.root,"pleco",origin,ray)
+		for s in w.bottom_critters._snails: _consider(w,s.root,s.kind,origin,ray,s.forage)
+		for p in w.bottom_critters._plecos: _consider(w,p.root,"pleco",origin,ray,p.forage)
 	if w.exotic_fauna:
-		for e in w.exotic_fauna._creatures: _consider(w,e.root,e.species,origin,ray)
+		for e in w.exotic_fauna._creatures: _consider(w,e.root,e.species,origin,ray,e)
 	if w.designer.burrow.visible: _consider(w,w.designer.burrow.ray,"ray",origin,ray)
 
 
@@ -131,6 +134,8 @@ func release(w, point: Vector2) -> void:
 			if _candidate.id == "moon_jelly" and mesh.name == "Bell": copy.render_priority = 1
 			mesh.material_override = copy
 	species = _candidate.id
+	_agent = _candidate.get("agent", {})
+	_hud_t = 0.0
 	_offset = _candidate.offset
 	_span = maxf(0.04,_candidate.span)
 	_start = w.cam_target
@@ -142,8 +147,16 @@ func release(w, point: Vector2) -> void:
 	active = true
 	w.hud_root.hide()
 	w.camera.attributes = _blur
-	_button.text = "  追踪中 · %s     |     返回鱼缸  Esc  " % _names.get(species,species)
+	_refresh_badge(w)
 	_button.show()
+
+
+func _refresh_badge(w) -> void:
+	var name_str: String = _names.get(species, species)
+	if not _agent.is_empty() and _agent.has("hunger"):
+		_button.text = "  %s  ·  饱食 %d%%（%s）   |   返回鱼缸  Esc  " % [name_str, Hunger.satiety_percent(_agent), Hunger.label(_agent)]
+	else:
+		_button.text = "  追踪中 · %s     |     返回鱼缸  Esc  " % name_str
 	_button.reset_size()
 	_button.position.x = (w.get_viewport().get_visible_rect().size.x - _button.size.x) * 0.5
 
@@ -158,6 +171,10 @@ func step(w, dt: float) -> void:
 	if not is_instance_valid(target) or not target.is_visible_in_tree():
 		stop(w)
 		return
+	_hud_t += dt
+	if _hud_t >= 0.25:
+		_hud_t = 0.0
+		_refresh_badge(w)
 	var center := target.to_global(_offset)
 	if species == "ray":
 		var b = w.designer.burrow

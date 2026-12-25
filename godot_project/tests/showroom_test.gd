@@ -9,7 +9,7 @@ func check() -> void:
 	w.styles.changed.disconnect(w._save_style)
 	w._open_showroom()
 	var panel = w.showroom
-	assert(panel.ids.size() == 49)
+	assert(panel.ids.size() == 50)
 	var original: bool = w.styles.detailed
 	var materials := w.caustics_mats.size()
 	var fish_count := 0
@@ -43,18 +43,16 @@ func check() -> void:
 				assert(panel.critter_clock > frozen)
 		assert(counts[0] > 0 and counts[1] > counts[0],id)
 		if not panel._releasable():
-			assert(not panel.add.visible)
 			continue
 		releasable_count += 1
 		if panel.categories[id] == "鱼类":
 			fish_count += 1
-		assert(panel.add.visible)
 		var previous := w.stock_count(id)
 		var error := w.release_fish(id, 1)
 		assert(error.is_empty(), error)
 		assert(w.stock_count(id) == previous + 1)
 	assert(fish_count == 23 and releasable_count == 36 and materials == w.caustics_mats.size())
-	panel.category.select(2)
+	panel.category_group = "虾蟹螺"
 	panel._filter("虾")
 	assert(panel.counter.text == "3 种")
 	panel._cycle(1)

@@ -1,6 +1,7 @@
 extends PanelContainer
 
 const Template = preload("res://scripts/scenery_template.gd")
+const ThemeUI = preload("res://scripts/ui/ui_theme.gd")
 signal closed(result: Template, tool: int)
 const INK := Color("eaf4f5")
 const DIM := Color("a0b8c3")
@@ -90,6 +91,7 @@ func _row(parent: Control, space := 10) -> HBoxContainer:
 
 func _ready() -> void:
 	hide()
+	theme = ThemeUI.build_theme()
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_theme_stylebox_override("panel", _style(Color("0c1822"), 0))
 	mouse_filter = Control.MOUSE_FILTER_STOP
@@ -254,11 +256,23 @@ func _controls() -> void:
 	stage.tooltip_text="中键或 Shift + 左键平移，滚轮缩放，右键旋转"
 	if tool==3:
 		_label(controls,"植物与珊瑚",18)
-		var choice := OptionButton.new()
-		for item in plants: choice.add_item(item.name)
-		choice.select(draft.plant_index)
-		choice.item_selected.connect(func(i): draft.plant_index=i; _refresh(); _frame_all())
-		controls.add_child(choice)
+		var pflow := HFlowContainer.new()
+		pflow.add_theme_constant_override("h_separation", 8)
+		pflow.add_theme_constant_override("v_separation", 8)
+		controls.add_child(pflow)
+		var pbtns: Array[Button] = []
+		for i in range(plants.size()):
+			var idx := i
+			var cname: String = String(plants[i].name).get_slice(" ", 0)
+			var pb := ThemeUI.make_button(pflow, cname, func() -> void:
+				draft.plant_index = idx
+				for j in range(pbtns.size()): pbtns[j].set_pressed_no_signal(j == idx)
+				_refresh()
+				_frame_all()
+			, "chip", 13)
+			pb.toggle_mode = true
+			pb.button_pressed = (idx == draft.plant_index)
+			pbtns.append(pb)
 		_slider("缩放","plant_scale",.3,2.5,.05)
 		_slider("摆放朝向","plant_yaw",0,360,1)
 		return
@@ -317,16 +331,25 @@ func _controls() -> void:
 		return
 	controls.add_child(HSeparator.new())
 	_label(controls,"缸景原石",15,DIM)
-	var forms := OptionButton.new()
-	for title in Template.ROCK_NAMES: forms.add_item(title)
-	forms.add_item("经典圆石")
-	forms.select(draft.rock_form if draft.rock_form>=0 else 5)
-	forms.item_selected.connect(func(i):
-		draft.rock_form=i if i<5 else -1
-		_refresh()
-		_frame_all()
-	)
-	controls.add_child(forms)
+	var rflow := HFlowContainer.new()
+	rflow.add_theme_constant_override("h_separation", 8)
+	rflow.add_theme_constant_override("v_separation", 8)
+	controls.add_child(rflow)
+	var rnames: Array = Template.ROCK_NAMES.duplicate()
+	rnames.append("经典圆石")
+	var rbtns: Array[Button] = []
+	var cur_form := draft.rock_form if draft.rock_form >= 0 else 5
+	for i in range(rnames.size()):
+		var idx := i
+		var rb := ThemeUI.make_button(rflow, String(rnames[i]), func() -> void:
+			draft.rock_form = idx if idx < 5 else -1
+			for j in range(rbtns.size()): rbtns[j].set_pressed_no_signal(j == idx)
+			_refresh()
+			_frame_all()
+		, "chip", 13)
+		rb.toggle_mode = true
+		rb.button_pressed = (idx == cur_form)
+		rbtns.append(rb)
 	_slider("岩面变化","rock_variation",0.,1.,.01)
 	_slider("整体大小", "rock_scale", 0.25, 1.15, 0.01)
 	_slider("高耸度", "rock_height_mul", 0.45, 1.85, 0.01)

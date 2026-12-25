@@ -9,12 +9,13 @@ extends RefCounted
 #   4. Fallback to native colony free behavior
 
 const Habitat = preload("res://scripts/ai/habitat.gd")
+const Hunger = preload("res://scripts/ai/hunger.gd")
 
 enum GoalKind { NONE, FORAGE, RETREAT }
 
 
 static func make_state(agent_idx: int) -> Dictionary:
-	return {
+	var s := {
 		"goal_kind": GoalKind.NONE,
 		"food_id": -1,
 		"reason": "idle",
@@ -30,6 +31,9 @@ static func make_state(agent_idx: int) -> Dictionary:
 		"crossed_shelf": false,
 		"retreat_count": 0,
 	}
+	Hunger.init_agent(s)
+	s["hunger"] = 0.58 + float(agent_idx % 4) * 0.05
+	return s
 
 
 static func clear_goal(f: Dictionary, reason := "idle") -> void:
@@ -121,6 +125,7 @@ static func evaluate_forage(
 	f["recheck_cd"] = maxf(0.0, float(f.get("recheck_cd", 0.0)) - dt)
 	f["eat_cd"] = maxf(0.0, float(f.get("eat_cd", 0.0)) - dt)
 	f["commit_t"] = maxf(0.0, float(f.get("commit_t", 0.0)) - dt)
+	Hunger.tick(f, dt)
 
 	var registry = world.food_registry
 	if registry == null or registry.is_empty():
@@ -163,8 +168,11 @@ static func evaluate_forage(
 					if bool(res.get("ok", false)):
 						f["eaten_count"] = int(f.get("eaten_count", 0)) + 1
 						f["eat_cd"] = 0.85
+						Hunger.on_eat(f, 0.90)
 						if int(res.get("remaining", 0)) <= 0:
 							clear_goal(f, "food_depleted")
+						elif not Hunger.wants_food(f, 0.8):
+							clear_goal(f, "satiated")
 						return {"action": "ATE", "food_pos": fpos, "remaining": int(res.get("remaining", 0))}
 					elif String(res.get("reason", "")) != "blocked":
 						clear_goal(f, "food_gone")
@@ -210,8 +218,10 @@ static func evaluate_forage(
 			if env.ebbing or env.depth(cpos.x, cpos.z) < min_d + entry_m:
 				continue
 		var w := float(prefs.get(String(c["food_type"]), 1.0))
+		if not Hunger.wants_food(f, w):
+			continue
 		var d := pos.distance_to(cpos)
-		scored.append({"item": c, "pre": w / (d + 0.25), "weight": w})
+		scored.append({"item": c, "pre": (w * Hunger.urgency(f)) / (d + 0.25), "weight": w})
 
 	if scored.is_empty():
 		f["reason"] = "unsafe_depth"

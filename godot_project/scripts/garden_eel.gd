@@ -1,7 +1,9 @@
 extends RefCounted
 
 const SKIN = preload("res://shaders/garden_eel.gdshader")
+const Hunger = preload("res://scripts/ai/hunger.gd")
 const HEIGHT := 0.338
+const DIET := ["floating_flake", "general_pellet", "protein_pellet"]
 
 static func site(world, group: Array, rng: RandomNumberGenerator, preferred: Variant) -> Variant:
 	var h = world.habitat
@@ -74,14 +76,20 @@ static func entrance(h, p: Vector3) -> ArrayMesh:
 	st.generate_normals()
 	return st.commit()
 
-static func pose(root: Node3D, t: float, drop: float, flow: Vector3) -> void:
+static func pose(root: Node3D, t: float, drop: float, flow: Vector3, food_lean: Vector2 = Vector2.ZERO, yaw: float = 0.0) -> void:
 	var body := root.get_node("Body") as MeshInstance3D
 	body.visible = drop < HEIGHT
 	body.position.y = -drop
+	body.rotation.y = yaw
 	var mat := body.material_override as ShaderMaterial
 	mat.set_shader_parameter("drop",drop)
 	var sway := Vector2(0.018+0.032*sin(t),0.016*cos(t*0.79))
-	mat.set_shader_parameter("lean",sway+Vector2(flow.x,flow.z).limit_length(0.15)*0.14)
+	# Rotate world flow into the eel's local XZ space so lean stays gentle and never shears the head.
+	var cf := cos(-yaw)
+	var sf := sin(-yaw)
+	var f_world := Vector2(flow.x, flow.z).limit_length(0.15) * 0.14
+	var f_local := Vector2(f_world.x * cf - f_world.y * sf, f_world.x * sf + f_world.y * cf)
+	mat.set_shader_parameter("lean", (sway + f_local + food_lean).limit_length(0.055))
 
 static func step(world, c: Dictionary, dt: float, group: Array, rng: RandomNumberGenerator) -> void:
 	var h = world.habitat
@@ -107,9 +115,12 @@ static func step(world, c: Dictionary, dt: float, group: Array, rng: RandomNumbe
 	var dig = world.designer.burrow
 	root.visible = c.usable and (h.tidal or dig.pit <= 0 or Vector2(p.x,p.z).distance_to(dig.target) > 0.4)
 	if not root.visible: return
+	Hunger.tick(c, dt)
 	c.phase += dt*0.94
 	c.state_t -= dt
 	c.alert = maxf(0,c.alert-dt)
+	c["peck_t"] = maxf(0.0, float(c.get("peck_t", 0.0)) - dt)
+	c["eat_cd"] = maxf(0.0, float(c.get("eat_cd", 0.0)) - dt)
 	if c.state_t <= 0:
 		c.state_t = 0.15
 		for f in world.fishes:
@@ -117,7 +128,53 @@ static func step(world, c: Dictionary, dt: float, group: Array, rng: RandomNumbe
 				c.alert = 1.6
 				break
 	var target := 0.026+0.023*sin(c.phase*0.46)
+	var base_yaw: float = float(c.get("base_yaw", 0.0))
+	var cur_yaw: float = float(c.get("eel_yaw", base_yaw))
+	var target_yaw: float = base_yaw
+	var food_lean := Vector2.ZERO
+	if c.alert <= 0.0 and float(c["eat_cd"]) <= 0.0 and Hunger.wants_food(c, 0.9):
+		# Real world muzzle tip (local +X muzzle rotated by cur_yaw)
+		var muzzle_h := maxf(0.06, HEIGHT - 0.03 - c.drop)
+		var muzzle_dir := Vector3(cos(cur_yaw), 0.0, -sin(cur_yaw))
+		var muzzle_pos := p + Vector3(0.0, muzzle_h, 0.0) + muzzle_dir * 0.055
+		var best_p: Dictionary = {}
+		var best_d := 0.36
+		for pel: Dictionary in world.pellets:
+			if bool(pel.get("shrinking", false)): continue
+			var ftype: String = String(pel.get("food_type", "general_pellet"))
+			if ftype not in DIET: continue
+			var d := muzzle_pos.distance_to(pel["pos"] as Vector3)
+			if d < best_d:
+				best_d = d
+				best_p = pel
+		if not best_p.is_empty():
+			var pp: Vector3 = best_p["pos"]
+			var rel_xz := Vector2(pp.x - p.x, pp.z - p.z)
+			if rel_xz.length_squared() > 0.0004:
+				# Muzzle points along local +X, so yaw = atan2(-dz, dx)
+				target_yaw = atan2(-rel_xz.y, rel_xz.x)
+			# Extend smoothly toward the pellet height (clamped to natural burrow range)
+			target = clampf(HEIGHT - 0.03 - (pp.y - p.y), 0.0, 0.14)
+			# Gentle local-forward reach (<= 0.028 so the neck never shears/deforms!)
+			var facing_err := absf(angle_difference(cur_yaw, target_yaw))
+			if facing_err < 0.55:
+				food_lean = Vector2(clampf(best_d * 0.18, 0.0, 0.028), 0.0)
+			if best_d <= 0.10 and facing_err < 0.65:
+				best_p["shrinking"] = true
+				best_p["shrink_t"] = 0.18
+				best_p["shrink_dur"] = 0.18
+				best_p["mouth_pos"] = muzzle_pos
+				Hunger.on_eat(c, 0.90)
+				c["peck_t"] = 0.32
+				c["eat_cd"] = 2.6
+	if float(c["peck_t"]) > 0.0:
+		target += 0.028 * sin(clampf(float(c["peck_t"]) / 0.32, 0.0, 1.0) * PI)
 	if c.alert > 0: target = HEIGHT
 	var limit := clampf(HEIGHT+0.035-(h.water_y-y),0,HEIGHT)
-	c.drop = maxf(limit,move_toward(c.drop,target,dt*(0.68 if target > c.drop else 0.065)))
-	pose(root,c.phase,c.drop,h.current(p+Vector3.UP*0.19))
+	c.drop = maxf(limit,move_toward(c.drop,target,dt*(0.68 if target > c.drop else 0.095)))
+	cur_yaw = lerp_angle(cur_yaw, target_yaw, clampf(dt * 5.5, 0.0, 1.0))
+	c["eel_yaw"] = cur_yaw
+	var cur_lean: Vector2 = c.get("food_lean", Vector2.ZERO)
+	cur_lean = cur_lean.lerp(food_lean, clampf(dt * 7.0, 0.0, 1.0))
+	c["food_lean"] = cur_lean
+	pose(root,c.phase,c.drop,h.current(p+Vector3.UP*0.19),cur_lean,cur_yaw)

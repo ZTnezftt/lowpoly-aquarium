@@ -4,6 +4,7 @@ const Habitat = preload("res://scripts/ai/habitat.gd")
 const TidalRoutes = preload("res://scripts/ai/tidal_routes.gd")
 const FishMotion = preload("res://scripts/ai/fish_motion.gd")
 const Species = preload("res://scripts/ai/species.gd")
+const Hunger = preload("res://scripts/ai/hunger.gd")
 
 # 鱼群感知、状态与目标选择。物种参数由 Species 提供，移动和姿态交给 FishMotion。
 const State = FishMotion.State
@@ -68,7 +69,11 @@ func init_fish(f: Dictionary) -> void:
 	f["ai_state"] = State.CRUISE
 	f["state_t"] = 0.0
 	f["bite_cooldown"] = 0.0
+	f["eat_anim_t"] = 0.0
+	f["chew_t"] = 0.0
 	f["reaction"] = 0.85 + 0.15 * sin(float(f.get("swim_phase",0.0)))
+	Hunger.init_agent(f, profile)
+	f["hunger"] = clampf(0.56 + 0.14 * sin(float(f.get("swim_phase", 0.0)) * 1.7), 0.38, 0.76)
 	if not f.has("pause_t"):
 		f["pause_t"] = 0.0
 
@@ -161,8 +166,10 @@ func step(world: Node3D, dt: float) -> void:
 		var territorial: bool = (tmask & T_REEF_TETHER) != 0
 		var shallow_danger := is_tidal and pos.x > drop_x - 0.08 and (local_depth < 0.26 or ebbing)
 
-		# --- 2. 饲料感知（无食物时直接跳过） ---
-		var sense_r: float = float(f["forage_r"])
+		# --- 2. 统一饥饿演化 & 饲料感知（饱足或无食物时直接跳过） ---
+		Hunger.tick(f, dt)
+		var hunger_urg: float = Hunger.urgency(f)
+		var sense_r: float = float(f["forage_r"]) * lerpf(0.85, 1.25, clampf(float(f.get("hunger", 0.5)), 0.0, 1.0))
 		var best_pellet_idx := -1
 		var best_pellet_dist: float = sense_r
 		var best_pellet_pref: float = 0.0
@@ -171,14 +178,18 @@ func step(world: Node3D, dt: float) -> void:
 		var best_benthic_dist: float = sense_r
 		var best_benthic_pref: float = 0.0
 		f.bite_cooldown = maxf(0.0, f.bite_cooldown - dt)
-		if has_food and not shallow_danger and f.bite_cooldown <= 0.0:
+		f["eat_anim_t"] = maxf(0.0, float(f.get("eat_anim_t", 0.0)) - dt)
+		f["chew_t"] = maxf(0.0, float(f.get("chew_t", 0.0)) - dt)
+		if has_food and not shallow_danger and f.bite_cooldown <= 0.0 and float(f["eat_anim_t"]) <= 0.0:
 			for pi in range(pellets.size()):
 				var pellet: Dictionary = pellets[pi]
+				if bool(pellet.get("shrinking", false)):
+					continue
 				var ftype: String = String(pellet.get("food_type", "general_pellet"))
 				if not Species.can_eat(profile, ftype):
 					continue
 				var pref: float = Species.get_food_pref(profile, ftype)
-				if pref <= 0.0:
+				if not Hunger.wants_food(f, pref):
 					continue
 				var pp: Vector3 = pellet["pos"]
 				if is_tidal and pp.x > drop_x and (water_y - env.sand_y(pp.x, pp.z)) < 0.22:
@@ -189,9 +200,9 @@ func step(world: Node3D, dt: float) -> void:
 				# Nearby fish react to the splash first. A sinking pellet
 				# gradually attracts more distant fish within their own range.
 				var age: float = float(pellet.get("age", 0.0))
-				if not is_tidal and d > (0.48 + age * 0.54) * f.reaction:
+				if not is_tidal and d > (0.55 + age * 0.62) * f.reaction * hunger_urg:
 					continue
-				var score: float = pref / (d + 0.25)
+				var score: float = (pref * hunger_urg) / (d + 0.22)
 				if score > best_pellet_score:
 					best_pellet_score = score
 					best_pellet_idx = pi
@@ -205,13 +216,13 @@ func step(world: Node3D, dt: float) -> void:
 				for cand: Dictionary in cands:
 					var ctype: String = String(cand.get("food_type", ""))
 					var cpref: float = Species.get_food_pref(profile, ctype)
-					if cpref <= 0.0:
+					if not Hunger.wants_food(f, cpref):
 						continue
 					var cpos: Vector3 = cand["pos"]
 					if is_tidal and cpos.x > drop_x and (water_y - env.sand_y(cpos.x, cpos.z)) < 0.22:
 						continue
 					var cd: float = pos.distance_to(cpos)
-					var cscore: float = cpref / (cd + 0.25)
+					var cscore: float = (cpref * hunger_urg) / (cd + 0.25)
 					if cscore > best_b_score:
 						best_b_score = cscore
 						best_benthic = cand
@@ -243,35 +254,53 @@ func step(world: Node3D, dt: float) -> void:
 			f["benthic_nibble_t"] = 0.0
 			f["ai_state"] = State.FORAGE
 			var ppos: Vector3 = pellets[best_pellet_idx]["pos"]
-			steer += (ppos - pos).normalized() * 2.6
-			spd *= lerpf(0.95, float(profile.get("forage_boost", 1.38)), clampf(best_pellet_pref, 0.0, 1.0))
-			if best_pellet_dist < 0.11:
-				(pellets[best_pellet_idx]["node"] as Node3D).queue_free()
-				pellets.remove_at(best_pellet_idx)
-				if not is_tidal: f.bite_cooldown = rng.randf_range(1.2,3.0)
-				if world.has_method("_add_ripple") and ppos.y > water_y - 0.25:
-					world._add_ripple(ppos.x, ppos.z, 0.62)
+			steer += (ppos - pos).normalized() * (2.6 + 0.8 * hunger_urg)
+			var approach_damp := lerpf(0.48, 1.0, clampf(best_pellet_dist / 0.24, 0.0, 1.0))
+			spd *= lerpf(1.0, float(profile.get("forage_boost", 1.38)) * clampf(hunger_urg, 0.85, 1.28), clampf(best_pellet_pref, 0.0, 1.0)) * approach_damp
+			turn_resp = maxf(turn_resp, 5.8)
+			var bite_reach: float = maxf(0.115, float(profile.get("body_radius", 0.05)) + 0.075)
+			if best_pellet_dist < bite_reach:
+				var p_item: Dictionary = pellets[best_pellet_idx]
+				p_item["shrinking"] = true
+				p_item["shrink_t"] = 0.28
+				p_item["shrink_dur"] = 0.28
+				p_item["mouth_pos"] = pos + (ppos - pos).normalized() * 0.03
+				Hunger.on_eat(f, 0.85 + 0.30 * best_pellet_pref)
+				f["eat_anim_t"] = 0.48
+				f["chew_t"] = 0.80
+				if not is_tidal: f.bite_cooldown = rng.randf_range(2.2, 3.8)
+				if world.has_method("_add_ripple") and ppos.y > water_y - 0.30:
+					world._add_ripple(ppos.x, ppos.z, 0.72)
 		elif not best_benthic.is_empty():
 			f["ai_state"] = State.FORAGE
 			var bpos: Vector3 = best_benthic["pos"]
 			var target_b := bpos + Vector3(0.0, 0.075, 0.0)
-			steer += (target_b - pos).normalized() * 2.2
+			steer += (target_b - pos).normalized() * (2.2 + 0.5 * hunger_urg)
 			spd *= lerpf(0.95, float(profile.get("forage_boost", 1.38)), clampf(best_benthic_pref, 0.0, 1.0))
+			turn_resp = maxf(turn_resp, 5.0)
 			var horiz_b: float = Vector2(pos.x - bpos.x, pos.z - bpos.z).length()
-			if horiz_b <= 0.12 and absf(pos.y - bpos.y) <= 0.14:
+			if horiz_b <= 0.13 and absf(pos.y - bpos.y) <= 0.15:
 				var nibble_t: float = float(f.get("benthic_nibble_t", 0.0)) + dt
 				f["benthic_nibble_t"] = nibble_t
-				spd *= 0.25
+				spd *= 0.22
+				if int(nibble_t * 3.0) != int((nibble_t - dt) * 3.0):
+					f["eat_anim_t"] = 0.32
 				if nibble_t >= 2.2:
 					var diet_b: Array = Species.get_diet(profile)
 					var fid_b: int = int(best_benthic["id"])
-					world.food_registry.consume_portion(world, fid_b, pos, 0.13, diet_b)
+					var res_b: Dictionary = world.food_registry.consume_portion(world, fid_b, pos, 0.14, diet_b)
+					if bool(res_b.get("ok", false)):
+						Hunger.on_eat(f, 0.90)
+						f["eat_anim_t"] = 0.45
+						f["chew_t"] = 0.75
 					f["benthic_nibble_t"] = 0.0
-					f.bite_cooldown = rng.randf_range(3.2, 4.8)
+					f.bite_cooldown = rng.randf_range(2.6, 4.2)
 			else:
 				f["benthic_nibble_t"] = 0.0
 		else:
 			f["benthic_nibble_t"] = 0.0
+			if float(f.get("chew_t", 0.0)) > 0.0:
+				spd *= 0.42
 			# 巡游 / 悬停状态切换
 			f["pause_t"] = maxf(0.0, float(f.get("pause_t", 0.0)) - dt)
 			if f["pause_t"] > 0.0 and (tmask & T_HOVER_INSPECT) != 0:

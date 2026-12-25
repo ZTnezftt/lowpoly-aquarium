@@ -57,8 +57,8 @@ func in_bounds_xz(point: Vector2, margin_x := 0.12, margin_z := 0.12) -> bool:
 	return absf(point.x) <= half_x - margin_x and absf(point.y) <= half_z - margin_z
 
 func sand_y(x: float, z: float) -> float:
-	if tidal: return _world.tidal_tank.sand_height_at(x,z)
-	return _world.designer.get_sand_height_at(x,z) if _world.designer else 0.12
+	var base: float = _world.tidal_tank.sand_height_at(x,z) if tidal else (_world.designer.get_sand_height_at(x,z) if _world.designer else 0.12)
+	return base + (_world.designer.get_carpet_offset_at(x,z) if _world.designer else 0.0)
 
 func depth(x: float, z: float) -> float:
 	return water_y - sand_y(x,z)
