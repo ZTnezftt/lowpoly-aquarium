@@ -35,8 +35,14 @@
       "climb_speed": 0.0,
       "transit_speed": 0.28,
       "retreat_speed": 0.42,
-      "diet": ["algae_wafer", "shrimp_pellet"],
-      "food_prefs": {"shrimp_pellet": 1.25, "algae_wafer": 1.0}
+      "diet": [
+        "algae_wafer",
+        "shrimp_pellet"
+      ],
+      "food_prefs": {
+        "shrimp_pellet": 1.25,
+        "algae_wafer": 1.0
+      }
     },
     "crystal_shrimp": {
       "locomotion": "swim_hop",
@@ -54,8 +60,14 @@
       "climb_speed": 0.0,
       "transit_speed": 0.27,
       "retreat_speed": 0.42,
-      "diet": ["algae_wafer", "shrimp_pellet"],
-      "food_prefs": {"shrimp_pellet": 1.25, "algae_wafer": 1.0}
+      "diet": [
+        "algae_wafer",
+        "shrimp_pellet"
+      ],
+      "food_prefs": {
+        "shrimp_pellet": 1.25,
+        "algae_wafer": 1.0
+      }
     },
     "blue_bolt_shrimp": {
       "locomotion": "swim_hop",
@@ -73,8 +85,14 @@
       "climb_speed": 0.0,
       "transit_speed": 0.27,
       "retreat_speed": 0.42,
-      "diet": ["algae_wafer", "shrimp_pellet"],
-      "food_prefs": {"shrimp_pellet": 1.25, "algae_wafer": 1.0}
+      "diet": [
+        "algae_wafer",
+        "shrimp_pellet"
+      ],
+      "food_prefs": {
+        "shrimp_pellet": 1.25,
+        "algae_wafer": 1.0
+      }
     },
     "pom_pom_crab": {
       "locomotion": "climb_surface",
@@ -92,8 +110,16 @@
       "climb_speed": 0.13,
       "transit_speed": 0.0,
       "retreat_speed": 0.22,
-      "diet": ["crab_pellet", "algae_wafer", "protein_pellet"],
-      "food_prefs": {"crab_pellet": 1.30, "protein_pellet": 1.15, "algae_wafer": 1.0}
+      "diet": [
+        "crab_pellet",
+        "algae_wafer",
+        "protein_pellet"
+      ],
+      "food_prefs": {
+        "crab_pellet": 1.3,
+        "protein_pellet": 1.15,
+        "algae_wafer": 1.0
+      }
     },
     "vampire_crab": {
       "locomotion": "climb_surface",
@@ -107,12 +133,20 @@
       "body_radius": 0.085,
       "body_height": 0.055,
       "sand_clearance": 0.0,
-      "crawl_speed": 0.20,
+      "crawl_speed": 0.2,
       "climb_speed": 0.14,
       "transit_speed": 0.0,
       "retreat_speed": 0.23,
-      "diet": ["crab_pellet", "algae_wafer", "protein_pellet"],
-      "food_prefs": {"crab_pellet": 1.30, "protein_pellet": 1.10, "algae_wafer": 1.0}
+      "diet": [
+        "crab_pellet",
+        "algae_wafer",
+        "protein_pellet"
+      ],
+      "food_prefs": {
+        "crab_pellet": 1.3,
+        "protein_pellet": 1.1,
+        "algae_wafer": 1.0
+      }
     },
     "fiddler_crab": {
       "locomotion": "climb_surface",
@@ -130,8 +164,14 @@
       "climb_speed": 0.13,
       "transit_speed": 0.0,
       "retreat_speed": 0.24,
-      "diet": ["algae_wafer", "crab_pellet"],
-      "food_prefs": {"algae_wafer": 1.20, "crab_pellet": 1.0}
+      "diet": [
+        "algae_wafer",
+        "crab_pellet"
+      ],
+      "food_prefs": {
+        "algae_wafer": 1.2,
+        "crab_pellet": 1.0
+      }
     },
     "nerite_snail": {
       "locomotion": "climb_surface",
@@ -149,8 +189,12 @@
       "climb_speed": 0.016,
       "transit_speed": 0.0,
       "retreat_speed": 0.016,
-      "diet": ["algae_wafer"],
-      "food_prefs": {"algae_wafer": 1.0}
+      "diet": [
+        "algae_wafer"
+      ],
+      "food_prefs": {
+        "algae_wafer": 1.0
+      }
     },
     "mystery_snail": {
       "locomotion": "climb_surface",
@@ -168,8 +212,12 @@
       "climb_speed": 0.018,
       "transit_speed": 0.0,
       "retreat_speed": 0.018,
-      "diet": ["algae_wafer"],
-      "food_prefs": {"algae_wafer": 1.0}
+      "diet": [
+        "algae_wafer"
+      ],
+      "food_prefs": {
+        "algae_wafer": 1.0
+      }
     },
     "assassin_snail": {
       "locomotion": "climb_surface",
@@ -184,11 +232,15 @@
       "body_height": 0.045,
       "sand_clearance": 0.0,
       "crawl_speed": 0.023,
-      "climb_speed": 0.020,
+      "climb_speed": 0.02,
       "transit_speed": 0.0,
-      "retreat_speed": 0.020,
-      "diet": ["protein_pellet"],
-      "food_prefs": {"protein_pellet": 1.2}
+      "retreat_speed": 0.02,
+      "diet": [
+        "protein_pellet"
+      ],
+      "food_prefs": {
+        "protein_pellet": 1.2
+      }
     },
     "pleco": {
       "locomotion": "swim_hop",
@@ -197,17 +249,21 @@
       "min_safe_depth": 0.24,
       "entry_margin": 0.04,
       "retreat_margin": 0.05,
-      "sense_radius": 1.40,
+      "sense_radius": 1.4,
       "eat_range": 0.12,
       "body_radius": 0.085,
       "body_height": 0.06,
       "sand_clearance": 0.0,
       "crawl_speed": 0.22,
       "climb_speed": 0.0,
-      "transit_speed": 0.30,
+      "transit_speed": 0.3,
       "retreat_speed": 0.34,
-      "diet": ["algae_wafer"],
-      "food_prefs": {"algae_wafer": 1.2}
+      "diet": [
+        "algae_wafer"
+      ],
+      "food_prefs": {
+        "algae_wafer": 1.2
+      }
     }
   },
   "default_fish": {
@@ -224,8 +280,12 @@
     "swim_rhythm": "steady",
     "hover_cadence": false,
     "benthic_forage": false,
-    "diet": ["general_pellet"],
-    "food_prefs": {"general_pellet": 1.0}
+    "diet": [
+      "general_pellet"
+    ],
+    "food_prefs": {
+      "general_pellet": 1.0
+    }
   },
   "fish": {
     "tetra": {
@@ -242,13 +302,25 @@
       "ali_w": 1.9,
       "anchor_key": "school",
       "anchor_w": 1.55,
-      "traits": ["schooling", "current_surf", "tidal_explorer"],
+      "traits": [
+        "schooling",
+        "current_surf",
+        "tidal_explorer"
+      ],
       "tether_target": "",
       "swim_rhythm": "school_pulse",
       "hover_cadence": false,
       "benthic_forage": false,
-      "diet": ["general_pellet", "floating_flake", "protein_pellet"],
-      "food_prefs": {"general_pellet": 1.2, "floating_flake": 1.15, "protein_pellet": 1.05}
+      "diet": [
+        "general_pellet",
+        "floating_flake",
+        "protein_pellet"
+      ],
+      "food_prefs": {
+        "general_pellet": 1.2,
+        "floating_flake": 1.15,
+        "protein_pellet": 1.05
+      }
     },
     "guppy": {
       "max_bank": 0.26,
@@ -264,51 +336,84 @@
       "ali_w": 0.85,
       "anchor_key": "guppy",
       "anchor_w": 0.68,
-      "traits": ["schooling", "surface_cruise", "tidal_explorer"],
+      "traits": [
+        "schooling",
+        "surface_cruise",
+        "tidal_explorer"
+      ],
       "tether_target": "",
       "swim_rhythm": "dart_burst",
       "hover_cadence": false,
       "benthic_forage": false,
-      "diet": ["floating_flake", "general_pellet", "protein_pellet"],
-      "food_prefs": {"floating_flake": 1.45, "general_pellet": 1.05, "protein_pellet": 0.85}
+      "diet": [
+        "floating_flake",
+        "general_pellet",
+        "protein_pellet"
+      ],
+      "food_prefs": {
+        "floating_flake": 1.45,
+        "general_pellet": 1.05,
+        "protein_pellet": 0.85
+      }
     },
     "clownfish": {
       "max_bank": 0.22,
       "turn_resp": 4.6,
-      "sep_radius": 0.20,
+      "sep_radius": 0.2,
       "sep_weight": 3.8,
       "forage_radius": 1.25,
       "forage_boost": 1.35,
       "rest_chance": 0.0,
       "level_poise": false,
       "tether_radius": 0.42,
-      "traits": ["reef_tether", "tidal_explorer"],
+      "traits": [
+        "reef_tether",
+        "tidal_explorer"
+      ],
       "tether_target": "anemone",
       "swim_rhythm": "steady",
       "hover_cadence": false,
       "benthic_forage": false,
-      "diet": ["protein_pellet", "general_pellet", "floating_flake"],
-      "food_prefs": {"protein_pellet": 1.5, "general_pellet": 1.0, "floating_flake": 0.85}
+      "diet": [
+        "protein_pellet",
+        "general_pellet",
+        "floating_flake"
+      ],
+      "food_prefs": {
+        "protein_pellet": 1.5,
+        "general_pellet": 1.0,
+        "floating_flake": 0.85
+      }
     },
     "angelfish": {
-      "max_bank": 0.10,
+      "max_bank": 0.1,
       "turn_resp": 2.0,
       "sep_radius": 0.34,
       "sep_weight": 2.8,
-      "forage_radius": 1.30,
+      "forage_radius": 1.3,
       "forage_boost": 1.25,
       "rest_chance": 0.55,
       "level_poise": true,
-      "traits": ["hover_inspect"],
+      "traits": [
+        "hover_inspect"
+      ],
       "tether_target": "",
       "swim_rhythm": "steady",
       "hover_cadence": false,
       "benthic_forage": false,
-      "diet": ["protein_pellet", "general_pellet", "floating_flake"],
-      "food_prefs": {"protein_pellet": 1.5, "general_pellet": 1.0, "floating_flake": 0.85}
+      "diet": [
+        "protein_pellet",
+        "general_pellet",
+        "floating_flake"
+      ],
+      "food_prefs": {
+        "protein_pellet": 1.5,
+        "general_pellet": 1.0,
+        "floating_flake": 0.85
+      }
     },
     "discus": {
-      "max_bank": 0.10,
+      "max_bank": 0.1,
       "turn_resp": 1.9,
       "sep_radius": 0.34,
       "sep_weight": 2.8,
@@ -316,47 +421,80 @@
       "forage_boost": 1.22,
       "rest_chance": 0.55,
       "level_poise": true,
-      "traits": ["hover_inspect"],
+      "traits": [
+        "hover_inspect"
+      ],
       "tether_target": "",
       "swim_rhythm": "steady",
       "hover_cadence": false,
       "benthic_forage": false,
-      "diet": ["protein_pellet", "general_pellet", "floating_flake"],
-      "food_prefs": {"protein_pellet": 1.5, "general_pellet": 1.0, "floating_flake": 0.85}
+      "diet": [
+        "protein_pellet",
+        "general_pellet",
+        "floating_flake"
+      ],
+      "food_prefs": {
+        "protein_pellet": 1.5,
+        "general_pellet": 1.0,
+        "floating_flake": 0.85
+      }
     },
     "betta": {
       "max_bank": 0.14,
       "turn_resp": 2.1,
       "sep_radius": 0.32,
       "sep_weight": 3.2,
-      "forage_radius": 1.40,
-      "forage_boost": 1.30,
+      "forage_radius": 1.4,
+      "forage_boost": 1.3,
       "rest_chance": 0.45,
       "level_poise": true,
-      "traits": ["hover_inspect"],
+      "traits": [
+        "hover_inspect"
+      ],
       "tether_target": "",
       "swim_rhythm": "steady",
       "hover_cadence": true,
       "benthic_forage": false,
-      "diet": ["protein_pellet", "general_pellet", "floating_flake"],
-      "food_prefs": {"protein_pellet": 1.5, "general_pellet": 1.0, "floating_flake": 0.85}
+      "diet": [
+        "protein_pellet",
+        "general_pellet",
+        "floating_flake"
+      ],
+      "food_prefs": {
+        "protein_pellet": 1.5,
+        "general_pellet": 1.0,
+        "floating_flake": 0.85
+      }
     },
     "goldfish": {
       "max_bank": 0.18,
       "turn_resp": 2.6,
-      "sep_radius": 0.30,
+      "sep_radius": 0.3,
       "sep_weight": 2.8,
       "forage_radius": 1.85,
-      "forage_boost": 1.50,
+      "forage_boost": 1.5,
       "rest_chance": 0.0,
       "level_poise": false,
-      "traits": ["surface_cruise", "tidal_explorer"],
+      "traits": [
+        "surface_cruise",
+        "tidal_explorer"
+      ],
       "tether_target": "",
       "swim_rhythm": "steady",
       "hover_cadence": false,
       "benthic_forage": false,
-      "diet": ["floating_flake", "general_pellet", "algae_wafer", "protein_pellet"],
-      "food_prefs": {"floating_flake": 1.35, "general_pellet": 1.25, "algae_wafer": 1.05, "protein_pellet": 0.95}
+      "diet": [
+        "floating_flake",
+        "general_pellet",
+        "algae_wafer",
+        "protein_pellet"
+      ],
+      "food_prefs": {
+        "floating_flake": 1.35,
+        "general_pellet": 1.25,
+        "algae_wafer": 1.05,
+        "protein_pellet": 0.95
+      }
     },
     "koicarp": {
       "max_bank": 0.18,
@@ -367,64 +505,110 @@
       "forage_boost": 1.52,
       "rest_chance": 0.0,
       "level_poise": false,
-      "traits": ["surface_cruise", "tidal_explorer"],
+      "traits": [
+        "surface_cruise",
+        "tidal_explorer"
+      ],
       "tether_target": "",
       "swim_rhythm": "steady",
       "hover_cadence": false,
       "benthic_forage": false,
-      "diet": ["floating_flake", "general_pellet", "algae_wafer", "protein_pellet"],
-      "food_prefs": {"floating_flake": 1.35, "general_pellet": 1.25, "algae_wafer": 1.05, "protein_pellet": 0.95}
+      "diet": [
+        "floating_flake",
+        "general_pellet",
+        "algae_wafer",
+        "protein_pellet"
+      ],
+      "food_prefs": {
+        "floating_flake": 1.35,
+        "general_pellet": 1.25,
+        "algae_wafer": 1.05,
+        "protein_pellet": 0.95
+      }
     },
     "bluetang": {
       "max_bank": 0.28,
       "turn_resp": 3.5,
       "sep_radius": 0.26,
       "sep_weight": 3.0,
-      "forage_radius": 1.50,
-      "forage_boost": 1.40,
+      "forage_radius": 1.5,
+      "forage_boost": 1.4,
       "rest_chance": 0.0,
       "level_poise": false,
-      "traits": ["current_surf", "tidal_explorer"],
+      "traits": [
+        "current_surf",
+        "tidal_explorer"
+      ],
       "tether_target": "",
       "swim_rhythm": "steady",
       "hover_cadence": false,
       "benthic_forage": false,
-      "diet": ["algae_wafer", "floating_flake", "general_pellet"],
-      "food_prefs": {"algae_wafer": 1.5, "floating_flake": 1.1, "general_pellet": 0.95}
+      "diet": [
+        "algae_wafer",
+        "floating_flake",
+        "general_pellet"
+      ],
+      "food_prefs": {
+        "algae_wafer": 1.5,
+        "floating_flake": 1.1,
+        "general_pellet": 0.95
+      }
     },
     "yellowtang": {
       "max_bank": 0.28,
       "turn_resp": 3.5,
       "sep_radius": 0.26,
       "sep_weight": 3.0,
-      "forage_radius": 1.50,
-      "forage_boost": 1.40,
+      "forage_radius": 1.5,
+      "forage_boost": 1.4,
       "rest_chance": 0.0,
       "level_poise": false,
-      "traits": ["current_surf", "tidal_explorer"],
+      "traits": [
+        "current_surf",
+        "tidal_explorer"
+      ],
       "tether_target": "",
       "swim_rhythm": "steady",
       "hover_cadence": false,
       "benthic_forage": false,
-      "diet": ["algae_wafer", "floating_flake", "general_pellet"],
-      "food_prefs": {"algae_wafer": 1.5, "floating_flake": 1.1, "general_pellet": 0.95}
+      "diet": [
+        "algae_wafer",
+        "floating_flake",
+        "general_pellet"
+      ],
+      "food_prefs": {
+        "algae_wafer": 1.5,
+        "floating_flake": 1.1,
+        "general_pellet": 0.95
+      }
     },
     "mandarin": {
       "max_bank": 0.16,
       "turn_resp": 2.8,
       "sep_radius": 0.22,
       "sep_weight": 2.8,
-      "forage_radius": 1.00,
+      "forage_radius": 1.0,
       "forage_boost": 1.25,
       "rest_chance": 0.35,
       "level_poise": false,
-      "traits": ["bottom_forage", "hover_inspect"],
+      "traits": [
+        "bottom_forage",
+        "hover_inspect"
+      ],
       "tether_target": "",
       "swim_rhythm": "steady",
       "hover_cadence": false,
       "benthic_forage": false,
-      "diet": ["protein_pellet", "general_pellet", "shrimp_pellet"],
-      "food_prefs": {"protein_pellet": 1.45, "general_pellet": 0.95, "shrimp_pellet": 0.65}
+      "diet": [
+        "protein_pellet",
+        "general_pellet",
+        "shrimp_pellet"
+      ],
+      "food_prefs": {
+        "protein_pellet": 1.45,
+        "general_pellet": 0.95,
+        "shrimp_pellet": 0.65
+      }
     },
     "puffer": {
       "max_bank": 0.16,
@@ -432,41 +616,64 @@
       "sep_radius": 0.24,
       "sep_weight": 3.0,
       "forage_radius": 1.55,
-      "forage_boost": 1.40,
-      "rest_chance": 0.50,
+      "forage_boost": 1.4,
+      "rest_chance": 0.5,
       "level_poise": true,
-      "traits": ["hover_inspect", "tidal_explorer"],
+      "traits": [
+        "hover_inspect",
+        "tidal_explorer"
+      ],
       "tether_target": "",
       "swim_rhythm": "steady",
       "hover_cadence": true,
       "benthic_forage": false,
-      "diet": ["protein_pellet", "general_pellet", "crab_pellet", "shrimp_pellet"],
-      "food_prefs": {"protein_pellet": 1.55, "crab_pellet": 0.9, "general_pellet": 0.95, "shrimp_pellet": 0.45}
+      "diet": [
+        "protein_pellet",
+        "general_pellet",
+        "crab_pellet",
+        "shrimp_pellet"
+      ],
+      "food_prefs": {
+        "protein_pellet": 1.55,
+        "crab_pellet": 0.9,
+        "general_pellet": 0.95,
+        "shrimp_pellet": 0.45
+      }
     },
     "bannerfish": {
-      "max_bank": 0.10,
+      "max_bank": 0.1,
       "turn_resp": 2.2,
       "sep_radius": 0.32,
       "sep_weight": 2.8,
       "forage_radius": 1.35,
       "forage_boost": 1.28,
-      "rest_chance": 0.40,
+      "rest_chance": 0.4,
       "level_poise": true,
-      "traits": ["hover_inspect"],
+      "traits": [
+        "hover_inspect"
+      ],
       "tether_target": "",
       "swim_rhythm": "steady",
       "hover_cadence": false,
       "benthic_forage": false,
-      "diet": ["protein_pellet", "general_pellet", "floating_flake"],
-      "food_prefs": {"protein_pellet": 1.5, "general_pellet": 1.0, "floating_flake": 0.85}
+      "diet": [
+        "protein_pellet",
+        "general_pellet",
+        "floating_flake"
+      ],
+      "food_prefs": {
+        "protein_pellet": 1.5,
+        "general_pellet": 1.0,
+        "floating_flake": 0.85
+      }
     },
     "cardinal": {
       "max_bank": 0.16,
       "turn_resp": 2.6,
       "sep_radius": 0.22,
       "sep_weight": 3.2,
-      "forage_radius": 1.30,
-      "forage_boost": 1.30,
+      "forage_radius": 1.3,
+      "forage_boost": 1.3,
       "rest_chance": 0.45,
       "level_poise": true,
       "school_radius": 0.68,
@@ -474,16 +681,27 @@
       "ali_w": 0.9,
       "anchor_key": "",
       "anchor_w": 0.0,
-      "traits": ["schooling", "hover_inspect"],
+      "traits": [
+        "schooling",
+        "hover_inspect"
+      ],
       "tether_target": "",
       "swim_rhythm": "steady",
       "hover_cadence": true,
       "benthic_forage": false,
-      "diet": ["general_pellet", "floating_flake", "protein_pellet"],
-      "food_prefs": {"general_pellet": 1.2, "floating_flake": 1.15, "protein_pellet": 1.05}
+      "diet": [
+        "general_pellet",
+        "floating_flake",
+        "protein_pellet"
+      ],
+      "food_prefs": {
+        "general_pellet": 1.2,
+        "floating_flake": 1.15,
+        "protein_pellet": 1.05
+      }
     },
     "gramma": {
-      "max_bank": 0.20,
+      "max_bank": 0.2,
       "turn_resp": 3.8,
       "sep_radius": 0.22,
       "sep_weight": 3.4,
@@ -492,20 +710,30 @@
       "rest_chance": 0.25,
       "level_poise": false,
       "tether_radius": 0.48,
-      "traits": ["reef_tether"],
+      "traits": [
+        "reef_tether"
+      ],
       "tether_target": "reef",
       "swim_rhythm": "steady",
       "hover_cadence": false,
       "benthic_forage": false,
-      "diet": ["protein_pellet", "general_pellet", "floating_flake"],
-      "food_prefs": {"protein_pellet": 1.5, "general_pellet": 1.0, "floating_flake": 0.85}
+      "diet": [
+        "protein_pellet",
+        "general_pellet",
+        "floating_flake"
+      ],
+      "food_prefs": {
+        "protein_pellet": 1.5,
+        "general_pellet": 1.0,
+        "floating_flake": 0.85
+      }
     },
     "danio": {
-      "max_bank": 0.30,
+      "max_bank": 0.3,
       "turn_resp": 4.2,
       "sep_radius": 0.17,
       "sep_weight": 5.5,
-      "forage_radius": 1.60,
+      "forage_radius": 1.6,
       "forage_boost": 1.45,
       "rest_chance": 0.0,
       "level_poise": false,
@@ -514,13 +742,25 @@
       "ali_w": 1.6,
       "anchor_key": "guppy",
       "anchor_w": 0.85,
-      "traits": ["schooling", "surface_cruise", "tidal_explorer"],
+      "traits": [
+        "schooling",
+        "surface_cruise",
+        "tidal_explorer"
+      ],
       "tether_target": "",
       "swim_rhythm": "steady",
       "hover_cadence": false,
       "benthic_forage": false,
-      "diet": ["floating_flake", "general_pellet", "protein_pellet"],
-      "food_prefs": {"floating_flake": 1.45, "general_pellet": 1.05, "protein_pellet": 0.85}
+      "diet": [
+        "floating_flake",
+        "general_pellet",
+        "protein_pellet"
+      ],
+      "food_prefs": {
+        "floating_flake": 1.45,
+        "general_pellet": 1.05,
+        "protein_pellet": 0.85
+      }
     },
     "rummynose": {
       "max_bank": 0.32,
@@ -536,52 +776,88 @@
       "ali_w": 1.8,
       "anchor_key": "school",
       "anchor_w": 1.35,
-      "traits": ["schooling", "current_surf", "tidal_explorer"],
+      "traits": [
+        "schooling",
+        "current_surf",
+        "tidal_explorer"
+      ],
       "tether_target": "",
       "swim_rhythm": "steady",
       "hover_cadence": false,
       "benthic_forage": false,
-      "diet": ["general_pellet", "floating_flake", "protein_pellet"],
-      "food_prefs": {"general_pellet": 1.2, "floating_flake": 1.15, "protein_pellet": 1.05}
+      "diet": [
+        "general_pellet",
+        "floating_flake",
+        "protein_pellet"
+      ],
+      "food_prefs": {
+        "general_pellet": 1.2,
+        "floating_flake": 1.15,
+        "protein_pellet": 1.05
+      }
     },
     "corydoras": {
       "max_bank": 0.16,
       "turn_resp": 3.0,
-      "sep_radius": 0.20,
+      "sep_radius": 0.2,
       "sep_weight": 3.2,
       "forage_radius": 1.25,
-      "forage_boost": 1.30,
-      "rest_chance": 0.30,
+      "forage_boost": 1.3,
+      "rest_chance": 0.3,
       "level_poise": false,
       "school_radius": 0.58,
       "coh_w": 1.1,
       "ali_w": 0.9,
       "anchor_key": "",
       "anchor_w": 0.0,
-      "traits": ["bottom_forage", "schooling"],
+      "traits": [
+        "bottom_forage",
+        "schooling"
+      ],
       "tether_target": "",
       "swim_rhythm": "steady",
       "hover_cadence": false,
       "benthic_forage": true,
-      "diet": ["shrimp_pellet", "algae_wafer", "general_pellet", "protein_pellet"],
-      "food_prefs": {"shrimp_pellet": 1.45, "algae_wafer": 1.35, "protein_pellet": 1.1, "general_pellet": 1.0}
+      "diet": [
+        "shrimp_pellet",
+        "algae_wafer",
+        "general_pellet",
+        "protein_pellet"
+      ],
+      "food_prefs": {
+        "shrimp_pellet": 1.45,
+        "algae_wafer": 1.35,
+        "protein_pellet": 1.1,
+        "general_pellet": 1.0
+      }
     },
     "gourami": {
       "max_bank": 0.12,
       "turn_resp": 2.2,
-      "sep_radius": 0.30,
+      "sep_radius": 0.3,
       "sep_weight": 2.8,
       "forage_radius": 1.45,
-      "forage_boost": 1.30,
-      "rest_chance": 0.50,
+      "forage_boost": 1.3,
+      "rest_chance": 0.5,
       "level_poise": true,
-      "traits": ["hover_inspect", "surface_cruise"],
+      "traits": [
+        "hover_inspect",
+        "surface_cruise"
+      ],
       "tether_target": "",
       "swim_rhythm": "steady",
       "hover_cadence": false,
       "benthic_forage": false,
-      "diet": ["floating_flake", "general_pellet", "protein_pellet"],
-      "food_prefs": {"floating_flake": 1.45, "general_pellet": 1.05, "protein_pellet": 0.85}
+      "diet": [
+        "floating_flake",
+        "general_pellet",
+        "protein_pellet"
+      ],
+      "food_prefs": {
+        "floating_flake": 1.45,
+        "general_pellet": 1.05,
+        "protein_pellet": 0.85
+      }
     },
     "german_ram": {
       "max_bank": 0.22,
@@ -592,13 +868,27 @@
       "forage_boost": 1.38,
       "rest_chance": 0.0,
       "level_poise": false,
-      "traits": ["hover_inspect", "bottom_forage", "tidal_explorer"],
+      "traits": [
+        "hover_inspect",
+        "bottom_forage",
+        "tidal_explorer"
+      ],
       "tether_target": "",
       "swim_rhythm": "steady",
       "hover_cadence": false,
       "benthic_forage": true,
-      "diet": ["protein_pellet", "shrimp_pellet", "general_pellet", "algae_wafer"],
-      "food_prefs": {"protein_pellet": 1.45, "shrimp_pellet": 1.25, "general_pellet": 1.0, "algae_wafer": 0.35}
+      "diet": [
+        "protein_pellet",
+        "shrimp_pellet",
+        "general_pellet",
+        "algae_wafer"
+      ],
+      "food_prefs": {
+        "protein_pellet": 1.45,
+        "shrimp_pellet": 1.25,
+        "general_pellet": 1.0,
+        "algae_wafer": 0.35
+      }
     },
     "threadfin_rainbow": {
       "max_bank": 0.22,
@@ -609,13 +899,921 @@
       "forage_boost": 1.38,
       "rest_chance": 0.0,
       "level_poise": false,
-      "traits": ["schooling", "current_surf", "tidal_explorer"],
+      "traits": [
+        "schooling",
+        "current_surf",
+        "tidal_explorer"
+      ],
       "tether_target": "",
       "swim_rhythm": "steady",
       "hover_cadence": false,
       "benthic_forage": false,
-      "diet": ["floating_flake", "general_pellet", "protein_pellet"],
-      "food_prefs": {"floating_flake": 1.45, "general_pellet": 1.05, "protein_pellet": 0.85}
+      "diet": [
+        "floating_flake",
+        "general_pellet",
+        "protein_pellet"
+      ],
+      "food_prefs": {
+        "floating_flake": 1.45,
+        "general_pellet": 1.05,
+        "protein_pellet": 0.85
+      }
+    },
+    "emperor_angelfish": {
+      "max_bank": 0.24,
+      "turn_resp": 3.2,
+      "sep_radius": 0.28,
+      "sep_weight": 2.8,
+      "forage_radius": 1.45,
+      "forage_boost": 1.32,
+      "rest_chance": 0.0,
+      "level_poise": false,
+      "traits": [
+        "hover_inspect",
+        "tidal_explorer"
+      ],
+      "tether_target": "",
+      "swim_rhythm": "steady",
+      "hover_cadence": false,
+      "benthic_forage": false,
+      "diet": [
+        "general_pellet",
+        "algae_wafer",
+        "protein_pellet"
+      ],
+      "food_prefs": {
+        "general_pellet": 1.4,
+        "algae_wafer": 1.2,
+        "protein_pellet": 1.0
+      }
+    },
+    "moorish_idol": {
+      "max_bank": 0.24,
+      "turn_resp": 3.2,
+      "sep_radius": 0.28,
+      "sep_weight": 2.8,
+      "forage_radius": 1.45,
+      "forage_boost": 1.32,
+      "rest_chance": 0.0,
+      "level_poise": false,
+      "traits": [
+        "hover_inspect",
+        "tidal_explorer"
+      ],
+      "tether_target": "",
+      "swim_rhythm": "steady",
+      "hover_cadence": false,
+      "benthic_forage": false,
+      "diet": [
+        "algae_wafer",
+        "floating_flake",
+        "general_pellet"
+      ],
+      "food_prefs": {
+        "algae_wafer": 1.4,
+        "floating_flake": 1.2,
+        "general_pellet": 1.0
+      }
+    },
+    "copperband_butterfly": {
+      "max_bank": 0.24,
+      "turn_resp": 3.2,
+      "sep_radius": 0.28,
+      "sep_weight": 2.8,
+      "forage_radius": 1.45,
+      "forage_boost": 1.32,
+      "rest_chance": 0.0,
+      "level_poise": false,
+      "traits": [
+        "hover_inspect",
+        "tidal_explorer"
+      ],
+      "tether_target": "",
+      "swim_rhythm": "steady",
+      "hover_cadence": false,
+      "benthic_forage": false,
+      "diet": [
+        "protein_pellet",
+        "shrimp_pellet",
+        "general_pellet"
+      ],
+      "food_prefs": {
+        "protein_pellet": 1.4,
+        "shrimp_pellet": 1.2,
+        "general_pellet": 1.0
+      }
+    },
+    "lionfish": {
+      "max_bank": 0.2,
+      "turn_resp": 2.4,
+      "sep_radius": 0.28,
+      "sep_weight": 2.8,
+      "forage_radius": 1.45,
+      "forage_boost": 1.32,
+      "rest_chance": 0.0,
+      "level_poise": false,
+      "traits": [
+        "hover_inspect",
+        "tidal_explorer"
+      ],
+      "tether_target": "",
+      "swim_rhythm": "glide",
+      "hover_cadence": true,
+      "benthic_forage": false,
+      "diet": [
+        "protein_pellet",
+        "shrimp_pellet",
+        "crab_pellet"
+      ],
+      "food_prefs": {
+        "protein_pellet": 1.4,
+        "shrimp_pellet": 1.2,
+        "crab_pellet": 1.0
+      }
+    },
+    "boxfish": {
+      "max_bank": 0.24,
+      "turn_resp": 3.2,
+      "sep_radius": 0.28,
+      "sep_weight": 2.8,
+      "forage_radius": 1.45,
+      "forage_boost": 1.32,
+      "rest_chance": 0.0,
+      "level_poise": false,
+      "traits": [
+        "hover_inspect",
+        "tidal_explorer"
+      ],
+      "tether_target": "",
+      "swim_rhythm": "steady",
+      "hover_cadence": false,
+      "benthic_forage": false,
+      "diet": [
+        "algae_wafer",
+        "general_pellet",
+        "shrimp_pellet"
+      ],
+      "food_prefs": {
+        "algae_wafer": 1.4,
+        "general_pellet": 1.2,
+        "shrimp_pellet": 1.0
+      }
+    },
+    "firefish_goby": {
+      "max_bank": 0.24,
+      "turn_resp": 3.2,
+      "sep_radius": 0.28,
+      "sep_weight": 2.8,
+      "forage_radius": 1.45,
+      "forage_boost": 1.32,
+      "rest_chance": 0.0,
+      "level_poise": false,
+      "traits": [
+        "schooling",
+        "tidal_explorer"
+      ],
+      "tether_target": "",
+      "swim_rhythm": "burst",
+      "hover_cadence": false,
+      "benthic_forage": false,
+      "diet": [
+        "floating_flake",
+        "protein_pellet",
+        "general_pellet"
+      ],
+      "food_prefs": {
+        "floating_flake": 1.4,
+        "protein_pellet": 1.2,
+        "general_pellet": 1.0
+      }
+    },
+    "purple_anthias": {
+      "max_bank": 0.24,
+      "turn_resp": 3.2,
+      "sep_radius": 0.28,
+      "sep_weight": 2.8,
+      "forage_radius": 1.45,
+      "forage_boost": 1.32,
+      "rest_chance": 0.0,
+      "level_poise": false,
+      "traits": [
+        "schooling",
+        "tidal_explorer"
+      ],
+      "tether_target": "",
+      "swim_rhythm": "steady",
+      "hover_cadence": false,
+      "benthic_forage": false,
+      "diet": [
+        "floating_flake",
+        "protein_pellet",
+        "general_pellet"
+      ],
+      "food_prefs": {
+        "floating_flake": 1.4,
+        "protein_pellet": 1.2,
+        "general_pellet": 1.0
+      }
+    },
+    "blue_green_chromis": {
+      "max_bank": 0.24,
+      "turn_resp": 3.2,
+      "sep_radius": 0.28,
+      "sep_weight": 2.8,
+      "forage_radius": 1.45,
+      "forage_boost": 1.32,
+      "rest_chance": 0.0,
+      "level_poise": false,
+      "traits": [
+        "schooling",
+        "tidal_explorer"
+      ],
+      "tether_target": "",
+      "swim_rhythm": "steady",
+      "hover_cadence": false,
+      "benthic_forage": false,
+      "diet": [
+        "floating_flake",
+        "general_pellet",
+        "algae_wafer"
+      ],
+      "food_prefs": {
+        "floating_flake": 1.4,
+        "general_pellet": 1.2,
+        "algae_wafer": 1.0
+      }
+    },
+    "garibaldi": {
+      "max_bank": 0.24,
+      "turn_resp": 3.2,
+      "sep_radius": 0.28,
+      "sep_weight": 2.8,
+      "forage_radius": 1.45,
+      "forage_boost": 1.32,
+      "rest_chance": 0.0,
+      "level_poise": false,
+      "traits": [
+        "hover_inspect",
+        "tidal_explorer"
+      ],
+      "tether_target": "",
+      "swim_rhythm": "steady",
+      "hover_cadence": false,
+      "benthic_forage": false,
+      "diet": [
+        "algae_wafer",
+        "general_pellet",
+        "protein_pellet"
+      ],
+      "food_prefs": {
+        "algae_wafer": 1.4,
+        "general_pellet": 1.2,
+        "protein_pellet": 1.0
+      }
+    },
+    "seahorse": {
+      "max_bank": 0.2,
+      "turn_resp": 2.4,
+      "sep_radius": 0.28,
+      "sep_weight": 2.8,
+      "forage_radius": 1.45,
+      "forage_boost": 1.32,
+      "rest_chance": 0.0,
+      "level_poise": true,
+      "traits": [
+        "hover_inspect",
+        "tidal_explorer"
+      ],
+      "tether_target": "",
+      "swim_rhythm": "glide",
+      "hover_cadence": true,
+      "benthic_forage": false,
+      "diet": [
+        "shrimp_pellet",
+        "protein_pellet",
+        "general_pellet"
+      ],
+      "food_prefs": {
+        "shrimp_pellet": 1.4,
+        "protein_pellet": 1.2,
+        "general_pellet": 1.0
+      }
+    },
+    "leafy_seadragon": {
+      "max_bank": 0.2,
+      "turn_resp": 2.4,
+      "sep_radius": 0.28,
+      "sep_weight": 2.8,
+      "forage_radius": 1.45,
+      "forage_boost": 1.32,
+      "rest_chance": 0.0,
+      "level_poise": true,
+      "traits": [
+        "hover_inspect",
+        "tidal_explorer"
+      ],
+      "tether_target": "",
+      "swim_rhythm": "glide",
+      "hover_cadence": true,
+      "benthic_forage": false,
+      "diet": [
+        "shrimp_pellet",
+        "protein_pellet",
+        "general_pellet"
+      ],
+      "food_prefs": {
+        "shrimp_pellet": 1.4,
+        "protein_pellet": 1.2,
+        "general_pellet": 1.0
+      }
+    },
+    "kelp_rockfish": {
+      "max_bank": 0.24,
+      "turn_resp": 3.2,
+      "sep_radius": 0.28,
+      "sep_weight": 2.8,
+      "forage_radius": 1.45,
+      "forage_boost": 1.32,
+      "rest_chance": 0.0,
+      "level_poise": false,
+      "traits": [
+        "bottom_forage",
+        "tidal_explorer"
+      ],
+      "tether_target": "",
+      "swim_rhythm": "steady",
+      "hover_cadence": false,
+      "benthic_forage": true,
+      "diet": [
+        "protein_pellet",
+        "shrimp_pellet",
+        "general_pellet"
+      ],
+      "food_prefs": {
+        "protein_pellet": 1.4,
+        "shrimp_pellet": 1.2,
+        "general_pellet": 1.0
+      }
+    },
+    "blue_parrotfish": {
+      "max_bank": 0.24,
+      "turn_resp": 3.2,
+      "sep_radius": 0.28,
+      "sep_weight": 2.8,
+      "forage_radius": 1.45,
+      "forage_boost": 1.32,
+      "rest_chance": 0.0,
+      "level_poise": false,
+      "traits": [
+        "hover_inspect",
+        "tidal_explorer"
+      ],
+      "tether_target": "",
+      "swim_rhythm": "steady",
+      "hover_cadence": false,
+      "benthic_forage": false,
+      "diet": [
+        "algae_wafer",
+        "general_pellet",
+        "floating_flake"
+      ],
+      "food_prefs": {
+        "algae_wafer": 1.4,
+        "general_pellet": 1.2,
+        "floating_flake": 1.0
+      }
+    },
+    "spotted_box_puffer": {
+      "max_bank": 0.24,
+      "turn_resp": 3.2,
+      "sep_radius": 0.28,
+      "sep_weight": 2.8,
+      "forage_radius": 1.45,
+      "forage_boost": 1.32,
+      "rest_chance": 0.0,
+      "level_poise": false,
+      "traits": [
+        "hover_inspect",
+        "tidal_explorer"
+      ],
+      "tether_target": "",
+      "swim_rhythm": "steady",
+      "hover_cadence": false,
+      "benthic_forage": false,
+      "diet": [
+        "crab_pellet",
+        "shrimp_pellet",
+        "protein_pellet"
+      ],
+      "food_prefs": {
+        "crab_pellet": 1.4,
+        "shrimp_pellet": 1.2,
+        "protein_pellet": 1.0
+      }
+    },
+    "green_moray": {
+      "max_bank": 0.2,
+      "turn_resp": 2.4,
+      "sep_radius": 0.28,
+      "sep_weight": 2.8,
+      "forage_radius": 1.45,
+      "forage_boost": 1.32,
+      "rest_chance": 0.0,
+      "level_poise": false,
+      "traits": [
+        "bottom_forage",
+        "tidal_explorer"
+      ],
+      "tether_target": "",
+      "swim_rhythm": "glide",
+      "hover_cadence": true,
+      "benthic_forage": true,
+      "diet": [
+        "protein_pellet",
+        "crab_pellet",
+        "shrimp_pellet"
+      ],
+      "food_prefs": {
+        "protein_pellet": 1.4,
+        "crab_pellet": 1.2,
+        "shrimp_pellet": 1.0
+      }
+    },
+    "pipefish": {
+      "max_bank": 0.2,
+      "turn_resp": 2.4,
+      "sep_radius": 0.28,
+      "sep_weight": 2.8,
+      "forage_radius": 1.45,
+      "forage_boost": 1.32,
+      "rest_chance": 0.0,
+      "level_poise": false,
+      "traits": [
+        "hover_inspect",
+        "tidal_explorer"
+      ],
+      "tether_target": "",
+      "swim_rhythm": "glide",
+      "hover_cadence": true,
+      "benthic_forage": false,
+      "diet": [
+        "shrimp_pellet",
+        "floating_flake",
+        "general_pellet"
+      ],
+      "food_prefs": {
+        "shrimp_pellet": 1.4,
+        "floating_flake": 1.2,
+        "general_pellet": 1.0
+      }
+    },
+    "manta_ray": {
+      "max_bank": 0.2,
+      "turn_resp": 2.4,
+      "sep_radius": 0.28,
+      "sep_weight": 2.8,
+      "forage_radius": 1.45,
+      "forage_boost": 1.32,
+      "rest_chance": 0.0,
+      "level_poise": false,
+      "traits": [
+        "current_surf",
+        "tidal_explorer"
+      ],
+      "tether_target": "",
+      "swim_rhythm": "glide",
+      "hover_cadence": true,
+      "benthic_forage": false,
+      "diet": [
+        "floating_flake",
+        "shrimp_pellet",
+        "general_pellet"
+      ],
+      "food_prefs": {
+        "floating_flake": 1.4,
+        "shrimp_pellet": 1.2,
+        "general_pellet": 1.0
+      }
+    },
+    "green_sea_turtle": {
+      "max_bank": 0.2,
+      "turn_resp": 2.4,
+      "sep_radius": 0.28,
+      "sep_weight": 2.8,
+      "forage_radius": 1.45,
+      "forage_boost": 1.32,
+      "rest_chance": 0.0,
+      "level_poise": false,
+      "traits": [
+        "current_surf",
+        "tidal_explorer"
+      ],
+      "tether_target": "",
+      "swim_rhythm": "glide",
+      "hover_cadence": true,
+      "benthic_forage": false,
+      "diet": [
+        "algae_wafer",
+        "general_pellet",
+        "floating_flake"
+      ],
+      "food_prefs": {
+        "algae_wafer": 1.4,
+        "general_pellet": 1.2,
+        "floating_flake": 1.0
+      }
+    },
+    "blacktip_shark": {
+      "max_bank": 0.24,
+      "turn_resp": 3.2,
+      "sep_radius": 0.28,
+      "sep_weight": 2.8,
+      "forage_radius": 1.45,
+      "forage_boost": 1.32,
+      "rest_chance": 0.0,
+      "level_poise": false,
+      "traits": [
+        "current_surf",
+        "tidal_explorer"
+      ],
+      "tether_target": "",
+      "swim_rhythm": "steady",
+      "hover_cadence": false,
+      "benthic_forage": false,
+      "diet": [
+        "protein_pellet",
+        "shrimp_pellet",
+        "crab_pellet"
+      ],
+      "food_prefs": {
+        "protein_pellet": 1.4,
+        "shrimp_pellet": 1.2,
+        "crab_pellet": 1.0
+      }
+    },
+    "hammerhead_shark": {
+      "max_bank": 0.24,
+      "turn_resp": 3.2,
+      "sep_radius": 0.28,
+      "sep_weight": 2.8,
+      "forage_radius": 1.45,
+      "forage_boost": 1.32,
+      "rest_chance": 0.0,
+      "level_poise": false,
+      "traits": [
+        "current_surf",
+        "tidal_explorer"
+      ],
+      "tether_target": "",
+      "swim_rhythm": "steady",
+      "hover_cadence": false,
+      "benthic_forage": false,
+      "diet": [
+        "protein_pellet",
+        "crab_pellet",
+        "shrimp_pellet"
+      ],
+      "food_prefs": {
+        "protein_pellet": 1.4,
+        "crab_pellet": 1.2,
+        "shrimp_pellet": 1.0
+      }
+    },
+    "sailfish": {
+      "max_bank": 0.24,
+      "turn_resp": 3.2,
+      "sep_radius": 0.28,
+      "sep_weight": 2.8,
+      "forage_radius": 1.45,
+      "forage_boost": 1.32,
+      "rest_chance": 0.0,
+      "level_poise": false,
+      "traits": [
+        "current_surf",
+        "tidal_explorer"
+      ],
+      "tether_target": "",
+      "swim_rhythm": "burst",
+      "hover_cadence": false,
+      "benthic_forage": false,
+      "diet": [
+        "protein_pellet",
+        "shrimp_pellet",
+        "general_pellet"
+      ],
+      "food_prefs": {
+        "protein_pellet": 1.4,
+        "shrimp_pellet": 1.2,
+        "general_pellet": 1.0
+      }
+    },
+    "bluefin_tuna": {
+      "max_bank": 0.24,
+      "turn_resp": 3.2,
+      "sep_radius": 0.28,
+      "sep_weight": 2.8,
+      "forage_radius": 1.45,
+      "forage_boost": 1.32,
+      "rest_chance": 0.0,
+      "level_poise": false,
+      "traits": [
+        "schooling",
+        "tidal_explorer"
+      ],
+      "tether_target": "",
+      "swim_rhythm": "steady",
+      "hover_cadence": false,
+      "benthic_forage": false,
+      "diet": [
+        "protein_pellet",
+        "shrimp_pellet",
+        "general_pellet"
+      ],
+      "food_prefs": {
+        "protein_pellet": 1.4,
+        "shrimp_pellet": 1.2,
+        "general_pellet": 1.0
+      }
+    },
+    "mahi_mahi": {
+      "max_bank": 0.24,
+      "turn_resp": 3.2,
+      "sep_radius": 0.28,
+      "sep_weight": 2.8,
+      "forage_radius": 1.45,
+      "forage_boost": 1.32,
+      "rest_chance": 0.0,
+      "level_poise": false,
+      "traits": [
+        "current_surf",
+        "tidal_explorer"
+      ],
+      "tether_target": "",
+      "swim_rhythm": "steady",
+      "hover_cadence": false,
+      "benthic_forage": false,
+      "diet": [
+        "protein_pellet",
+        "floating_flake",
+        "shrimp_pellet"
+      ],
+      "food_prefs": {
+        "protein_pellet": 1.4,
+        "floating_flake": 1.2,
+        "shrimp_pellet": 1.0
+      }
+    },
+    "ocean_sunfish": {
+      "max_bank": 0.2,
+      "turn_resp": 2.4,
+      "sep_radius": 0.28,
+      "sep_weight": 2.8,
+      "forage_radius": 1.45,
+      "forage_boost": 1.32,
+      "rest_chance": 0.0,
+      "level_poise": true,
+      "traits": [
+        "hover_inspect",
+        "tidal_explorer"
+      ],
+      "tether_target": "",
+      "swim_rhythm": "glide",
+      "hover_cadence": true,
+      "benthic_forage": false,
+      "diet": [
+        "shrimp_pellet",
+        "algae_wafer",
+        "general_pellet"
+      ],
+      "food_prefs": {
+        "shrimp_pellet": 1.4,
+        "algae_wafer": 1.2,
+        "general_pellet": 1.0
+      }
+    },
+    "anglerfish": {
+      "max_bank": 0.2,
+      "turn_resp": 2.4,
+      "sep_radius": 0.28,
+      "sep_weight": 2.8,
+      "forage_radius": 1.45,
+      "forage_boost": 1.32,
+      "rest_chance": 0.0,
+      "level_poise": false,
+      "traits": [
+        "hover_inspect",
+        "tidal_explorer"
+      ],
+      "tether_target": "",
+      "swim_rhythm": "glide",
+      "hover_cadence": true,
+      "benthic_forage": true,
+      "diet": [
+        "protein_pellet",
+        "crab_pellet",
+        "shrimp_pellet"
+      ],
+      "food_prefs": {
+        "protein_pellet": 1.4,
+        "crab_pellet": 1.2,
+        "shrimp_pellet": 1.0
+      }
+    },
+    "oarfish": {
+      "max_bank": 0.2,
+      "turn_resp": 2.4,
+      "sep_radius": 0.28,
+      "sep_weight": 2.8,
+      "forage_radius": 1.45,
+      "forage_boost": 1.32,
+      "rest_chance": 0.0,
+      "level_poise": false,
+      "traits": [
+        "current_surf",
+        "tidal_explorer"
+      ],
+      "tether_target": "",
+      "swim_rhythm": "glide",
+      "hover_cadence": true,
+      "benthic_forage": false,
+      "diet": [
+        "shrimp_pellet",
+        "floating_flake",
+        "general_pellet"
+      ],
+      "food_prefs": {
+        "shrimp_pellet": 1.4,
+        "floating_flake": 1.2,
+        "general_pellet": 1.0
+      }
+    },
+    "vampire_squid": {
+      "max_bank": 0.2,
+      "turn_resp": 2.4,
+      "sep_radius": 0.28,
+      "sep_weight": 2.8,
+      "forage_radius": 1.45,
+      "forage_boost": 1.32,
+      "rest_chance": 0.0,
+      "level_poise": true,
+      "traits": [
+        "hover_inspect",
+        "tidal_explorer"
+      ],
+      "tether_target": "",
+      "swim_rhythm": "glide",
+      "hover_cadence": true,
+      "benthic_forage": false,
+      "diet": [
+        "shrimp_pellet",
+        "protein_pellet",
+        "general_pellet"
+      ],
+      "food_prefs": {
+        "shrimp_pellet": 1.4,
+        "protein_pellet": 1.2,
+        "general_pellet": 1.0
+      }
+    },
+    "dumbo_octopus": {
+      "max_bank": 0.2,
+      "turn_resp": 2.4,
+      "sep_radius": 0.28,
+      "sep_weight": 2.8,
+      "forage_radius": 1.45,
+      "forage_boost": 1.32,
+      "rest_chance": 0.0,
+      "level_poise": true,
+      "traits": [
+        "bottom_forage",
+        "tidal_explorer"
+      ],
+      "tether_target": "",
+      "swim_rhythm": "glide",
+      "hover_cadence": true,
+      "benthic_forage": true,
+      "diet": [
+        "shrimp_pellet",
+        "crab_pellet",
+        "protein_pellet"
+      ],
+      "food_prefs": {
+        "shrimp_pellet": 1.4,
+        "crab_pellet": 1.2,
+        "protein_pellet": 1.0
+      }
+    },
+    "nautilus": {
+      "max_bank": 0.2,
+      "turn_resp": 2.4,
+      "sep_radius": 0.28,
+      "sep_weight": 2.8,
+      "forage_radius": 1.45,
+      "forage_boost": 1.32,
+      "rest_chance": 0.0,
+      "level_poise": false,
+      "traits": [
+        "bottom_forage",
+        "tidal_explorer"
+      ],
+      "tether_target": "",
+      "swim_rhythm": "glide",
+      "hover_cadence": true,
+      "benthic_forage": true,
+      "diet": [
+        "shrimp_pellet",
+        "protein_pellet",
+        "algae_wafer"
+      ],
+      "food_prefs": {
+        "shrimp_pellet": 1.4,
+        "protein_pellet": 1.2,
+        "algae_wafer": 1.0
+      }
+    },
+    "lanternfish": {
+      "max_bank": 0.24,
+      "turn_resp": 3.2,
+      "sep_radius": 0.28,
+      "sep_weight": 2.8,
+      "forage_radius": 1.45,
+      "forage_boost": 1.32,
+      "rest_chance": 0.0,
+      "level_poise": false,
+      "traits": [
+        "schooling",
+        "tidal_explorer"
+      ],
+      "tether_target": "",
+      "swim_rhythm": "steady",
+      "hover_cadence": false,
+      "benthic_forage": false,
+      "diet": [
+        "floating_flake",
+        "shrimp_pellet",
+        "protein_pellet"
+      ],
+      "food_prefs": {
+        "floating_flake": 1.4,
+        "shrimp_pellet": 1.2,
+        "protein_pellet": 1.0
+      }
+    },
+    "flashlight_fish": {
+      "max_bank": 0.24,
+      "turn_resp": 3.2,
+      "sep_radius": 0.28,
+      "sep_weight": 2.8,
+      "forage_radius": 1.45,
+      "forage_boost": 1.32,
+      "rest_chance": 0.0,
+      "level_poise": false,
+      "traits": [
+        "schooling",
+        "tidal_explorer"
+      ],
+      "tether_target": "",
+      "swim_rhythm": "steady",
+      "hover_cadence": false,
+      "benthic_forage": false,
+      "diet": [
+        "floating_flake",
+        "protein_pellet",
+        "shrimp_pellet"
+      ],
+      "food_prefs": {
+        "floating_flake": 1.4,
+        "protein_pellet": 1.2,
+        "shrimp_pellet": 1.0
+      }
+    },
+    "ghost_catshark": {
+      "max_bank": 0.2,
+      "turn_resp": 2.4,
+      "sep_radius": 0.28,
+      "sep_weight": 2.8,
+      "forage_radius": 1.45,
+      "forage_boost": 1.32,
+      "rest_chance": 0.0,
+      "level_poise": false,
+      "traits": [
+        "bottom_forage",
+        "tidal_explorer"
+      ],
+      "tether_target": "",
+      "swim_rhythm": "glide",
+      "hover_cadence": true,
+      "benthic_forage": true,
+      "diet": [
+        "protein_pellet",
+        "shrimp_pellet",
+        "crab_pellet"
+      ],
+      "food_prefs": {
+        "protein_pellet": 1.4,
+        "shrimp_pellet": 1.2,
+        "crab_pellet": 1.0
+      }
     }
   }
 }

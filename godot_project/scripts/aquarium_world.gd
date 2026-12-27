@@ -75,6 +75,11 @@ var synced_flow_materials := 0
 var _last_flow_dir := Vector3.ZERO
 var _last_flow_strength := -1.0
 var showroom: Control
+var creek: Control
+var ocean: Control
+var home_toast_panel: PanelContainer
+var home_toast_lbl: Label
+var _home_toast_t := 0.0
 var stock_specs := {}
 var fish_mats: Array[ShaderMaterial] = []
 var _fish_mat_cache: Dictionary = {}
@@ -94,6 +99,7 @@ const Designer = preload("res://scripts/aquascape_designer.gd")
 const TidalTank = preload("res://scripts/tidal_tank.gd")
 const FishAI = preload("res://scripts/fish_ai.gd")
 const FreshwaterPack = preload("res://scripts/freshwater_fish_pack.gd")
+const MarinePack = preload("res://scripts/marine_fish_pack.gd")
 const ShrimpColony = preload("res://scripts/shrimp_colony.gd")
 const CrabColony = preload("res://scripts/crab_colony.gd")
 const BottomCritters = preload("res://scripts/bottom_critters.gd")
@@ -107,6 +113,8 @@ const FoodCatalog = preload("res://scripts/ai/food_catalog.gd")
 const TankStorage = preload("res://scripts/tank_storage.gd")
 const UITheme = preload("res://scripts/ui/ui_theme.gd")
 const StudioDock = preload("res://scripts/ui/studio_dock.gd")
+const CreekForaging = preload("res://scripts/creek/creek_foraging.gd")
+const OceanWorld = preload("res://scripts/ocean/ocean_world.gd")
 const CRITTER_GROUPS = Species.CRITTER_GROUPS
 const CRITTER_LIMITS = Species.CRITTER_LIMITS
 var habitat := preload("res://scripts/ai/habitat.gd").new(self)
@@ -128,6 +136,7 @@ var bottom_critters: BottomCritters
 var wall_algae: WallAlgae
 var exotic_fauna: Node3D
 var freshwater_nodes: Array[Node3D] = []
+var marine_nodes: Array[Node3D] = []
 var tide_btn: Button
 var orig_sand_inst: Node3D
 var ui_canvas: CanvasLayer
@@ -1073,6 +1082,16 @@ func _register_stock_specs() -> void:
 			"zone_min": zpair[0], "zone_max": zpair[1],
 			"emit": float(entry["base_emit"]),
 		}
+	for entry: Dictionary in MarinePack.ENTRIES:
+		var mid: String = String(entry["id"])
+		stock_specs[mid] = {
+			"scene": null,
+			"length": float(entry["body_len"]), "speed": float(entry["speed"]),
+			"freq": float(entry["swim_freq"]), "amp": float(entry["swim_amp"]),
+			"zone_min": Vector3(-1.26, 0.30, -0.50),
+			"zone_max": Vector3(1.26, 1.12, 0.50),
+			"emit": float(entry["base_emit"]),
+		}
 
 func _spawn_fish_one(species: String, ps: PackedScene, pos: Vector3, sc: float, speed: float, freq: float, amp: float, zone_min: Vector3, zone_max: Vector3, base_emit: float) -> void:
 	if not stock_specs.has(species):
@@ -1231,6 +1250,7 @@ func clear_all_livestock() -> void:
 			node.queue_free()
 	fishes.clear()
 	freshwater_nodes.clear()
+	marine_nodes.clear()
 	fish_mats.clear()
 	_fish_mat_cache.clear()
 	if shrimp_colony and shrimp_colony.has_method("clear_all"):
@@ -1280,15 +1300,20 @@ func _spawn_procedural_fish(species: String, pos: Vector3, sc: float, speed: flo
 	if not stock_specs.has(species):
 		stock_specs[species] = {"scene": null, "length": sc, "speed": speed, "freq": freq, "amp": amp, "emit": base_emit, "zone_min": zone_min, "zone_max": zone_max}
 	var pivot := Node3D.new()
-	var inst := FreshwaterPack.build(species, detailed_fish)
+	var is_marine := MarinePack.has_species(species)
+	var inst := MarinePack.build(species, detailed_fish) if is_marine else FreshwaterPack.build(species, detailed_fish)
 	var phase := rng.randf_range(0.0, TAU)
 	_setup_fish_materials(inst, freq, amp, phase, base_emit)
 	pivot.add_child(inst)
 	pivot.position = pos
 	pivot.scale = Vector3.ONE * sc
 	add_child(pivot); tank_hide_list.append(pivot)
-	freshwater_nodes.append(inst)
-	pivot.set_meta("uses_freshwater_mesh", true)
+	if is_marine:
+		marine_nodes.append(inst)
+		pivot.set_meta("uses_marine_mesh", true)
+	else:
+		freshwater_nodes.append(inst)
+		pivot.set_meta("uses_freshwater_mesh", true)
 
 	var dir := Vector3(rng.randf_range(-1.0, 1.0), rng.randf_range(-0.12, 0.12), rng.randf_range(-1.0, 1.0)).normalized()
 	fishes.append({
@@ -1401,10 +1426,10 @@ func _build_ui() -> void:
 
 	mood_label = UITheme.make_label(vbox, "清透日光", 13, UITheme.INK_SOFT)
 
-	# --- Top-right: Calm, spacious utility pills (Save / Encyclopedia / Hide / Settings) ---
+	# --- Top-right: Calm, spacious utility pills (Save / Creek / Ocean / Encyclopedia / Hide / Settings) ---
 	var nav := PanelContainer.new()
 	nav.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
-	nav.offset_left = -356
+	nav.offset_left = -562
 	nav.offset_right = -24
 	nav.offset_top = 20
 	nav.add_theme_stylebox_override("panel", UITheme.glass_panel(12, 8, 22))
@@ -1419,10 +1444,26 @@ func _build_ui() -> void:
 	designer.generator.styles = styles
 
 	save_nav_btn = UITheme.make_button(actions, "保存", func() -> void: save_tank(), "ghost", 14)
+	UITheme.make_button(actions, "小溪野采", _open_creek, "chip", 14)
+	UITheme.make_button(actions, "海洋世界", _open_ocean, "chip", 14)
 	UITheme.make_button(actions, "图鉴", _open_showroom, "ghost", 14)
 	UITheme.make_button(actions, "隐藏界面", _toggle_hud_visibility, "ghost", 14)
 	var settings_btn := UITheme.make_button(actions, "设置", _toggle_settings_popover, "pill", 14)
 	settings_btn.toggle_mode = true
+
+	# --- Floating Home Toast (celebrates wild catches brought home) ---
+	home_toast_panel = PanelContainer.new()
+	home_toast_panel.anchor_left = 0.5
+	home_toast_panel.anchor_right = 0.5
+	home_toast_panel.anchor_top = 0.0
+	home_toast_panel.anchor_bottom = 0.0
+	home_toast_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	home_toast_panel.offset_top = 24
+	home_toast_panel.add_theme_stylebox_override("panel", UITheme.glass_panel(20, 10, 22))
+	home_toast_panel.visible = false
+	home_toast_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud_root.add_child(home_toast_panel)
+	home_toast_lbl = UITheme.make_label(home_toast_panel, "", 14, UITheme.INK)
 
 	# --- Settings Popover (Style Low/Fine, Advanced Sand Grid, Shortcuts) ---
 	settings_popover = PanelContainer.new()
@@ -1837,11 +1878,13 @@ func _apply_style(value: bool) -> void:
 	for model in equipment:
 		styles.apply(model,"hardware")
 	for fish in fishes:
-		# The procedural pack provides both meshes without subdivision.
-		if not fish.node.has_meta("uses_freshwater_mesh"):
+		# The procedural packs provide both meshes without subdivision.
+		if not fish.node.has_meta("uses_freshwater_mesh") and not fish.node.has_meta("uses_marine_mesh"):
 			styles.apply(fish.node,"fish")
 	for fn in freshwater_nodes:
 		FreshwaterPack.set_detailed(fn, value)
+	for mn in marine_nodes:
+		MarinePack.set_detailed(mn, value)
 	if tidal_tank:
 		tidal_tank.set_detailed(value)
 	if shrimp_colony:
@@ -1950,12 +1993,107 @@ func _open_generator_tool(tool_idx: int) -> void:
 
 func _open_showroom() -> void:
 	focus.stop(self)
-	if is_instance_valid(showroom) or designer.active or designer.generator.visible: return
+	if is_instance_valid(showroom) or is_instance_valid(creek) or is_instance_valid(ocean) or designer.active or designer.generator.visible: return
 	is_dragging = false
 	var panel := preload("res://scripts/fish_showroom.gd").new()
 	showroom = panel
 	ui_canvas.add_child(panel)
 	panel.setup(self)
+
+func _open_creek() -> void:
+	focus.stop(self)
+	if is_instance_valid(creek) or is_instance_valid(ocean) or is_instance_valid(showroom) or designer.generator.visible:
+		return
+	is_dragging = false
+	if food_popover: food_popover.hide()
+	if settings_popover: settings_popover.hide()
+	if studio_dock != null and studio_dock.is_open:
+		_close_studio()
+	var scene := CreekForaging.new()
+	creek = scene
+	ui_canvas.add_child(scene)
+	scene.finished.connect(_on_creek_finished)
+	scene.setup(self)
+
+func _open_ocean() -> void:
+	focus.stop(self)
+	if is_instance_valid(ocean) or is_instance_valid(creek) or is_instance_valid(showroom) or designer.generator.visible:
+		return
+	is_dragging = false
+	if food_popover: food_popover.hide()
+	if settings_popover: settings_popover.hide()
+	if studio_dock != null and studio_dock.is_open:
+		_close_studio()
+	var scene := OceanWorld.new()
+	ocean = scene
+	ui_canvas.add_child(scene)
+	scene.finished.connect(_on_ocean_finished)
+	scene.setup(self)
+
+func _on_ocean_finished(catches: Dictionary) -> void:
+	if catches.is_empty():
+		return
+	var summary_parts: Array[String] = []
+	var name_map := {}
+	var sr := preload("res://scripts/fish_showroom.gd")
+	name_map.merge(sr.CLASSICS)
+	name_map.merge(sr.INVERTEBRATES)
+	name_map.merge(sr.EXOTICS)
+	for entry in sr.Collection.ENTRIES:
+		name_map[String(entry[0])] = String(entry[1])
+	for entry in sr.Pack.ENTRIES:
+		name_map[String(entry.id)] = String(entry.name)
+	for entry: Dictionary in MarinePack.ENTRIES:
+		name_map[String(entry["id"])] = String(entry["name"])
+	for sid_v in catches:
+		var sid: String = String(sid_v)
+		var cnt: int = int(catches[sid])
+		if cnt <= 0:
+			continue
+		var err := release_fish(sid, cnt)
+		if err.is_empty():
+			summary_parts.append("%s ×%d" % [String(name_map.get(sid, sid)), cnt])
+	if studio_dock:
+		studio_dock.refresh_bio_counts()
+	_refresh_school_description()
+	if _is_main_app:
+		save_tank()
+	if not summary_parts.is_empty() and home_toast_panel and home_toast_lbl:
+		home_toast_lbl.text = "深海归来 · 已放入 " + "、".join(summary_parts)
+		home_toast_panel.show()
+		_home_toast_t = 4.0
+
+func _on_creek_finished(catches: Dictionary) -> void:
+	if catches.is_empty():
+		return
+	var summary_parts: Array[String] = []
+	var name_map := {}
+	var sr := preload("res://scripts/fish_showroom.gd")
+	name_map.merge(sr.CLASSICS)
+	name_map.merge(sr.INVERTEBRATES)
+	name_map.merge(sr.EXOTICS)
+	for entry in sr.Collection.ENTRIES:
+		name_map[String(entry[0])] = String(entry[1])
+	for entry in sr.Pack.ENTRIES:
+		name_map[String(entry.id)] = String(entry.name)
+	name_map["pleco"] = "胡子异形"
+	for sid_v in catches:
+		var sid: String = String(sid_v)
+		var cnt: int = int(catches[sid])
+		if cnt <= 0:
+			continue
+		var err := release_fish(sid, cnt)
+		if err.is_empty():
+			summary_parts.append("%s ×%d" % [String(name_map.get(sid, sid)), cnt])
+	if studio_dock:
+		studio_dock.refresh_bio_counts()
+	_refresh_school_description()
+	if _is_main_app:
+		save_tank()
+	if not summary_parts.is_empty() and home_toast_panel and home_toast_lbl:
+		home_toast_lbl.text = "野采满载而归 · 已放入 " + "、".join(summary_parts)
+		home_toast_panel.show()
+		_home_toast_t = 4.0
 
 func critter_colony(id: String) -> Node3D:
 	match CRITTER_GROUPS.get(id, ""):
@@ -2070,7 +2208,10 @@ func release_fish(id: String, count: int) -> String:
 			styles.apply(fishes.back().node,"fish")
 		else:
 			_spawn_procedural_fish(id, pos, spec.length, spec.speed, spec.freq, spec.amp, zmin, zmax, spec.emit)
-			FreshwaterPack.set_detailed(freshwater_nodes.back(), styles.detailed)
+			if MarinePack.has_species(id):
+				MarinePack.set_detailed(marine_nodes.back(), styles.detailed)
+			else:
+				FreshwaterPack.set_detailed(freshwater_nodes.back(), styles.detailed)
 		if designer != null and designer.active:
 			fishes.back().node.visible = false
 		_add_ripple(pos.x, pos.z, 0.72)
@@ -2157,6 +2298,7 @@ func remove_fish(id: String, count: int) -> String:
 				tank_hide_list.erase(node)
 				for child in node.get_children():
 					freshwater_nodes.erase(child)
+					marine_nodes.erase(child)
 				node.queue_free()
 			fishes.remove_at(i)
 			removed += 1
@@ -2439,7 +2581,7 @@ func _input(event: InputEvent) -> void:
 		focus.stop(self)
 		get_viewport().set_input_as_handled()
 		return
-	if is_instance_valid(showroom): return
+	if is_instance_valid(showroom) or is_instance_valid(creek) or is_instance_valid(ocean): return
 	if event is InputEventKey and get_viewport().gui_get_focus_owner() is LineEdit:
 		if event.pressed and event.keycode == KEY_ESCAPE:
 			get_viewport().gui_get_focus_owner().release_focus()
@@ -2492,7 +2634,7 @@ func _pan_camera(delta: Vector2) -> void:
 	_update_camera_transform()
 
 func _unhandled_input(event: InputEvent) -> void:
-	if is_instance_valid(showroom): return
+	if is_instance_valid(showroom) or is_instance_valid(creek) or is_instance_valid(ocean): return
 	if designer != null and designer.generator.visible:
 		is_dragging = false
 		return
@@ -2693,6 +2835,10 @@ func _process(delta: float) -> void:
 	if exotic_fauna:
 		exotic_fauna.step(self, dt)
 	if focus.active: focus.step(self,dt)
+	if _home_toast_t > 0.0:
+		_home_toast_t -= dt
+		if _home_toast_t <= 0.0 and home_toast_panel:
+			home_toast_panel.hide()
 	_update_ripples(dt)
 	if tidal_tank and tidal_tank.active:
 		_refresh_tide_buttons()

@@ -15,6 +15,7 @@ class_name StudioDock
 const ThemeUI = preload("res://scripts/ui/ui_theme.gd")
 const Species = preload("res://scripts/ai/species.gd")
 const Pack = preload("res://scripts/freshwater_fish_pack.gd")
+const MarinePack = preload("res://scripts/marine_fish_pack.gd")
 const Collection = preload("res://scripts/fish_collection.gd")
 const Template = preload("res://scripts/scenery_template.gd")
 const Showroom = preload("res://scripts/fish_showroom.gd")
@@ -39,10 +40,11 @@ const TABS := [
 ]
 
 const BIO_GROUPS := [
-	{"id": "all",  "label": "全部"},
-	{"id": "fish", "label": "鱼类"},
-	{"id": "inv",  "label": "虾蟹螺"},
-	{"id": "exo",  "label": "奇趣生物"},
+	{"id": "all",    "label": "全部"},
+	{"id": "fish",   "label": "鱼类"},
+	{"id": "marine", "label": "海洋生物"},
+	{"id": "inv",    "label": "虾蟹螺"},
+	{"id": "exo",    "label": "奇趣生物"},
 ]
 
 const SCENERY_GROUPS := [
@@ -140,6 +142,10 @@ func _collect_bio_entries() -> void:
 	fish_map["ray"] = "魟鱼"
 	for id in fish_map:
 		bio_entries.append({"id": id, "name": fish_map[id], "group": "fish", "tag": "鱼类"})
+	for entry: Dictionary in MarinePack.ENTRIES:
+		var mid: String = String(entry["id"])
+		var mtag: String = MarinePack.biome_name(int(entry.get("biome", 0)))
+		bio_entries.append({"id": mid, "name": String(entry["name"]), "group": "marine", "tag": mtag})
 	for id in Showroom.INVERTEBRATES:
 		bio_entries.append({"id": id, "name": Showroom.INVERTEBRATES[id], "group": "inv", "tag": "虾蟹螺"})
 	if world != null and world.exotic_fauna != null:
@@ -292,7 +298,7 @@ func _rebuild_bio_cards() -> void:
 		var dot := ColorRect.new()
 		dot.custom_minimum_size = Vector2(8, 8)
 		dot.size_flags_vertical = SIZE_SHRINK_CENTER
-		dot.color = Color("5fe3cf") if entry.group == "fish" else (Color("f5b26b") if entry.group == "inv" else Color("a89bf5"))
+		dot.color = Color("5fe3cf") if entry.group == "fish" else (Color("4da8f5") if entry.group == "marine" else (Color("f5b26b") if entry.group == "inv" else Color("a89bf5")))
 		top.add_child(dot)
 
 		var name_lbl := ThemeUI.make_label(top, entry.name, 15, ThemeUI.INK)

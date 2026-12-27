@@ -1,6 +1,7 @@
 extends Control
 
 const Pack = preload("res://scripts/freshwater_fish_pack.gd")
+const MarinePack = preload("res://scripts/marine_fish_pack.gd")
 const Collection = preload("res://scripts/fish_collection.gd")
 const Ray = preload("res://scripts/sand_ray.gd")
 const Species = preload("res://scripts/ai/species.gd")
@@ -118,6 +119,10 @@ func setup(host) -> void:
 	names["ray"] = "魟鱼"
 	styles.detailed = world.styles.detailed
 	for id in names: categories[id] = "鱼类"
+	for entry: Dictionary in MarinePack.ENTRIES:
+		var mid: String = String(entry["id"])
+		names[mid] = String(entry["name"])
+		categories[mid] = "海洋生物"
 	for id in INVERTEBRATES:
 		names[id] = INVERTEBRATES[id]
 		categories[id] = "虾蟹螺"
@@ -162,7 +167,7 @@ func setup(host) -> void:
 	chip_flow.add_theme_constant_override("v_separation", 8)
 	side.add_child(chip_flow)
 	category_chips.clear()
-	for grp in ["全部","鱼类","虾蟹螺","奇趣生物","珊瑚与海葵","水草"]:
+	for grp in ["全部","鱼类","海洋生物","虾蟹螺","奇趣生物","珊瑚与海葵","水草"]:
 		var gname: String = grp
 		var cb := ThemeUI.make_button(chip_flow, gname, func() -> void:
 			category_group = gname
@@ -282,7 +287,7 @@ func _build_stage(parent: Control) -> void:
 
 func _update_list() -> void:
 	for id in ids:
-		var n: int = world.stock_count(id) if categories[id] in ["鱼类","虾蟹螺","奇趣生物"] else 0
+		var n: int = world.stock_count(id) if categories[id] in ["鱼类","海洋生物","虾蟹螺","奇趣生物"] else 0
 		buttons[id].text = "%02d  %s  (%d)" % [ids.find(id)+1,names[id],n] if n > 0 else "%02d  %s" % [ids.find(id)+1,names[id]]
 
 func _filter(text: String) -> void:
@@ -399,7 +404,8 @@ func _build_model() -> void:
 			asset = spec.scene.instantiate()
 			world._setup_fish_materials(asset,spec.freq,spec.amp,0.5,spec.emit,false)
 			styles.apply(asset,"fish")
-		else: asset = Pack.build(id,styles.detailed)
+		else:
+			asset = MarinePack.build(id,styles.detailed) if MarinePack.has_species(id) else Pack.build(id,styles.detailed)
 	model.add_child(asset)
 	if id == "ray":
 		asset.ray_material.set_shader_parameter("limits",Vector2(5,5))
@@ -435,12 +441,15 @@ func _refresh_caption() -> void:
 		diet_summary = Species.format_diet_summary(Species.get_critter_profile(id))
 	if not diet_summary.is_empty():
 		caption.text += "   ·   食性: %s" % diet_summary
+	if MarinePack.has_species(id):
+		var me: Dictionary = MarinePack.get_entry(id)
+		caption.text += "   ·   %s · %s" % [MarinePack.biome_name(int(me.get("biome", 0))), String(me.get("bio_desc", ""))]
 
 func _releasable() -> bool:
-	return categories[selected] in ["鱼类","虾蟹螺","奇趣生物"]
+	return categories[selected] in ["鱼类","海洋生物","虾蟹螺","奇趣生物"]
 
 func _unit() -> String:
-	return "尾" if categories[selected] == "鱼类" or selected.ends_with("_shrimp") or selected == "axolotl" else "只"
+	return "尾" if categories[selected] in ["鱼类","海洋生物"] or selected.ends_with("_shrimp") or selected == "axolotl" else "只"
 
 func _change(_delta: int) -> void:
 	if selected.is_empty():
