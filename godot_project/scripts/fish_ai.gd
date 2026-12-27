@@ -69,6 +69,8 @@ func init_fish(f: Dictionary) -> void:
 	f["ai_state"] = State.CRUISE
 	f["state_t"] = 0.0
 	f["bite_cooldown"] = 0.0
+	f["benthic_food_id"] = -1
+	f["benthic_nibble_t"] = 0.0
 	f["eat_anim_t"] = 0.0
 	f["chew_t"] = 0.0
 	f["reaction"] = 0.85 + 0.15 * sin(float(f.get("swim_phase",0.0)))
@@ -125,7 +127,7 @@ func step(world: Node3D, dt: float) -> void:
 	var mid_anchor: Vector3 = world.school_anchor
 	var upper_anchor: Vector3 = world.guppy_anchor
 	if is_tidal:
-		if water_y - env.sand_y(0.45, 0.0) < 0.26:
+		if ebbing or env.depth(0.45, 0.0) < 0.26:
 			mid_anchor.x = minf(mid_anchor.x, drop_x - 0.45)
 			upper_anchor.x = minf(upper_anchor.x, drop_x - 0.45)
 		mid_anchor.y = clampf(mid_anchor.y, 0.36, water_y - 0.18)
@@ -175,12 +177,15 @@ func step(world: Node3D, dt: float) -> void:
 		var best_pellet_pref: float = 0.0
 		var best_pellet_score: float = -1.0
 		var best_benthic: Dictionary = {}
-		var best_benthic_dist: float = sense_r
 		var best_benthic_pref: float = 0.0
 		f.bite_cooldown = maxf(0.0, f.bite_cooldown - dt)
 		f["eat_anim_t"] = maxf(0.0, float(f.get("eat_anim_t", 0.0)) - dt)
 		f["chew_t"] = maxf(0.0, float(f.get("chew_t", 0.0)) - dt)
-		if has_food and not shallow_danger and f.bite_cooldown <= 0.0 and float(f["eat_anim_t"]) <= 0.0:
+		# Pecks animate every third of a second during one continuous bite.
+		# Only the animation after a completed meal should suspend sensing.
+		var nibbling := float(f.benthic_nibble_t) > 0.0
+		var bite_reach := maxf(0.115, float(profile.get("body_radius",0.05)) + 0.075)
+		if has_food and not shallow_danger and f.bite_cooldown <= 0.0 and (nibbling or f.eat_anim_t <= 0.0):
 			for pi in range(pellets.size()):
 				var pellet: Dictionary = pellets[pi]
 				if bool(pellet.get("shrinking", false)):
@@ -192,7 +197,7 @@ func step(world: Node3D, dt: float) -> void:
 				if not Hunger.wants_food(f, pref):
 					continue
 				var pp: Vector3 = pellet["pos"]
-				if is_tidal and pp.x > drop_x and (water_y - env.sand_y(pp.x, pp.z)) < 0.22:
+				if is_tidal and pp.x >= drop_x and (ebbing or env.depth(pp.x,pp.z) < 0.26):
 					continue
 				var d: float = pos.distance_to(pp)
 				if d >= sense_r:
@@ -201,6 +206,8 @@ func step(world: Node3D, dt: float) -> void:
 				# gradually attracts more distant fish within their own range.
 				var age: float = float(pellet.get("age", 0.0))
 				if not is_tidal and d > (0.55 + age * 0.62) * f.reaction * hunger_urg:
+					continue
+				if d < bite_reach and not world.hardscape.segment_clear(pos,pp,0.018,0.03):
 					continue
 				var score: float = (pref * hunger_urg) / (d + 0.22)
 				if score > best_pellet_score:
@@ -219,19 +226,25 @@ func step(world: Node3D, dt: float) -> void:
 					if not Hunger.wants_food(f, cpref):
 						continue
 					var cpos: Vector3 = cand["pos"]
-					if is_tidal and cpos.x > drop_x and (water_y - env.sand_y(cpos.x, cpos.z)) < 0.22:
+					if is_tidal and cpos.x >= drop_x and (ebbing or env.depth(cpos.x,cpos.z) < 0.26):
 						continue
 					var cd: float = pos.distance_to(cpos)
+					if cd < 0.21 and not world.food_registry.bite_clear(world, pos, cpos):
+						continue
 					var cscore: float = (cpref * hunger_urg) / (cd + 0.25)
 					if cscore > best_b_score:
 						best_b_score = cscore
 						best_benthic = cand
-						best_benthic_dist = cd
 						best_benthic_pref = cpref
+
+		# Never transfer partial progress to a different portion or another site.
+		var food_id := int(best_benthic.get("id",-1))
+		if food_id != int(f.benthic_food_id):
+			f.benthic_food_id = food_id
+			f.benthic_nibble_t = 0.0
 
 		# --- 3. 通用四态状态机调度 ---
 		if shallow_danger:
-			f["benthic_nibble_t"] = 0.0
 			f["ai_state"] = State.EVADE
 			if not checked_exit:
 				lanes = TidalRoutes.swim_lanes(world)
@@ -251,14 +264,12 @@ func step(world: Node3D, dt: float) -> void:
 			spd = maxf(spd*1.35,0.58 + 0.24*smoothstep(0.35,1.35,pos.x-drop_x))
 			turn_resp = maxf(turn_resp, 7.0)
 		elif best_pellet_idx != -1:
-			f["benthic_nibble_t"] = 0.0
 			f["ai_state"] = State.FORAGE
 			var ppos: Vector3 = pellets[best_pellet_idx]["pos"]
 			steer += (ppos - pos).normalized() * (2.6 + 0.8 * hunger_urg)
 			var approach_damp := lerpf(0.48, 1.0, clampf(best_pellet_dist / 0.24, 0.0, 1.0))
 			spd *= lerpf(1.0, float(profile.get("forage_boost", 1.38)) * clampf(hunger_urg, 0.85, 1.28), clampf(best_pellet_pref, 0.0, 1.0)) * approach_damp
 			turn_resp = maxf(turn_resp, 5.8)
-			var bite_reach: float = maxf(0.115, float(profile.get("body_radius", 0.05)) + 0.075)
 			if best_pellet_dist < bite_reach:
 				var p_item: Dictionary = pellets[best_pellet_idx]
 				p_item["shrinking"] = true
@@ -279,7 +290,7 @@ func step(world: Node3D, dt: float) -> void:
 			spd *= lerpf(0.95, float(profile.get("forage_boost", 1.38)), clampf(best_benthic_pref, 0.0, 1.0))
 			turn_resp = maxf(turn_resp, 5.0)
 			var horiz_b: float = Vector2(pos.x - bpos.x, pos.z - bpos.z).length()
-			if horiz_b <= 0.13 and absf(pos.y - bpos.y) <= 0.15:
+			if horiz_b <= 0.13 and absf(pos.y-bpos.y) <= 0.15 and env.zone_of_x(pos.x) == best_benthic.zone:
 				var nibble_t: float = float(f.get("benthic_nibble_t", 0.0)) + dt
 				f["benthic_nibble_t"] = nibble_t
 				spd *= 0.22
@@ -287,18 +298,16 @@ func step(world: Node3D, dt: float) -> void:
 					f["eat_anim_t"] = 0.32
 				if nibble_t >= 2.2:
 					var diet_b: Array = Species.get_diet(profile)
-					var fid_b: int = int(best_benthic["id"])
-					var res_b: Dictionary = world.food_registry.consume_portion(world, fid_b, pos, 0.14, diet_b)
+					var res_b: Dictionary = world.food_registry.consume_portion(world, food_id, pos, 0.14, diet_b)
 					if bool(res_b.get("ok", false)):
 						Hunger.on_eat(f, 0.90)
 						f["eat_anim_t"] = 0.45
 						f["chew_t"] = 0.75
+						f.bite_cooldown = rng.randf_range(2.6, 4.2)
 					f["benthic_nibble_t"] = 0.0
-					f.bite_cooldown = rng.randf_range(2.6, 4.2)
 			else:
 				f["benthic_nibble_t"] = 0.0
 		else:
-			f["benthic_nibble_t"] = 0.0
 			if float(f.get("chew_t", 0.0)) > 0.0:
 				spd *= 0.42
 			# 巡游 / 悬停状态切换
@@ -375,7 +384,7 @@ func _pick_safe_target(world: Node3D, f: Dictionary, rng: RandomNumberGenerator,
 	if is_tidal:
 		# 退潮浅水不足时，只把新目标选在左侧深水区；涨潮时允许探索浅水台地
 		var shallow_mid_depth: float = water_y - world.habitat.sand_y(0.45, 0.0)
-		if shallow_mid_depth < 0.24 or not has_trait(f, "tidal_explorer"):
+		if world.habitat.ebbing or shallow_mid_depth < 0.26 or not has_trait(f, "tidal_explorer"):
 			max_x = minf(max_x, drop_x - 0.22)
 	var best_pt := Vector3.ZERO
 	var best_pen := INF
@@ -398,7 +407,7 @@ func _base_cruise(world: Node3D, f: Dictionary, profile: Dictionary, rng: Random
 	var pos: Vector3 = f["pos"]
 	f["retarget_t"] = float(f.get("retarget_t", 0.0)) - dt
 	var tgt: Vector3 = f["target"]
-	var tgt_unsafe: bool = is_tidal and tgt.x > drop_x - 0.08 and (water_y - world.habitat.sand_y(tgt.x, tgt.z)) < 0.24
+	var tgt_unsafe: bool = is_tidal and tgt.x > drop_x - 0.08 and (world.habitat.ebbing or world.habitat.depth(tgt.x, tgt.z) < 0.26)
 	if f["retarget_t"] <= 0.0 or pos.distance_to(tgt) < 0.22 or tgt_unsafe or tgt.y > water_y - 0.13:
 		f["target"] = _pick_safe_target(world, f, rng, is_tidal, water_y, drop_x)
 		f["retarget_t"] = rng.randf_range(3.8, 7.2)
@@ -435,7 +444,7 @@ func _reef_patrol(world: Node3D, f: Dictionary, rng: RandomNumberGenerator, dt: 
 	var free := selected == 0
 	var changed: bool = f.get("tank_size") != Vector3(world.habitat.half_x,water,world.habitat.half_z) and not tidal
 	changed = changed or selected != host_id or old_home.distance_to(home) > 0.025 or f.get("tidal",tidal) != tidal
-	if changed:
+	if changed or (tidal and world.habitat.ebbing and goal.x > drop_x - 0.08):
 		f.erase("reef_time")
 		f.reef_hold = false
 	f.tank_size = Vector3(world.habitat.half_x,water,world.habitat.half_z)
@@ -456,7 +465,7 @@ func _reef_patrol(world: Node3D, f: Dictionary, rng: RandomNumberGenerator, dt: 
 		var x_limit: float = world.habitat.half_x - 0.24
 		var z_limit: float = world.habitat.half_z - 0.23
 		var max_x := x_limit
-		if tidal and water - world.habitat.sand_y(drop_x+0.2,0) < 0.30:
+		if tidal and (world.habitat.ebbing or world.habitat.depth(drop_x+0.2,0) < 0.30):
 			max_x = drop_x - 0.24
 		var best := -INF
 		for attempt in 12:
@@ -536,7 +545,7 @@ func _trait_bottom_forage(world: Node3D, f: Dictionary, rng: RandomNumberGenerat
 func _trait_tidal_explorer(world: Node3D, f: Dictionary, water_y: float, drop_x: float, shelf_y: float) -> Vector3:
 	# 涨潮满水时，鼓励浅滩探索型鱼种偶尔游上右侧浅水台地觅食；落水时交给 EVADE 撤回深区
 	var shallow_depth: float = water_y - world.habitat.sand_y(0.55, 0.0)
-	if shallow_depth < 0.30:
+	if world.habitat.ebbing or shallow_depth < 0.30:
 		return Vector3.ZERO
 	var phase := sin(world.school_time * 0.22 + float(f["swim_phase"]) * 0.08)
 	if phase > 0.35 and f["pos"].x < drop_x + 0.35:

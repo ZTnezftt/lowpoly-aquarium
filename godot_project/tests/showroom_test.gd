@@ -9,7 +9,8 @@ func check() -> void:
 	w.styles.changed.disconnect(w._save_style)
 	w._open_showroom()
 	var panel = w.showroom
-	assert(panel.ids.size() == 50)
+	var marine_count := preload("res://scripts/marine_fish_pack.gd").ENTRIES.size()
+	assert(panel.ids.size() == 50 + marine_count, str(panel.ids.size()))
 	var original: bool = w.styles.detailed
 	var materials := w.caustics_mats.size()
 	var fish_count := 0
@@ -28,7 +29,7 @@ func check() -> void:
 			var vertices := 0
 			for mesh in panel.model.find_children("*","MeshInstance3D",true,false):
 				assert(mesh.is_visible_in_tree())
-				if panel.still.visible: check_closed(mesh.mesh, id + "/" + str(mesh.get_path()))
+				if panel.categories[id] == "虾蟹螺": check_closed(mesh.mesh, id + "/" + str(mesh.get_path()))
 				for i in mesh.mesh.get_surface_count():
 					vertices += mesh.mesh.surface_get_array_len(i)
 			counts.append(vertices)
@@ -51,7 +52,7 @@ func check() -> void:
 		var error := w.release_fish(id, 1)
 		assert(error.is_empty(), error)
 		assert(w.stock_count(id) == previous + 1)
-	assert(fish_count == 23 and releasable_count == 36 and materials == w.caustics_mats.size())
+	assert(fish_count == 23 and releasable_count == 36 + marine_count and materials == w.caustics_mats.size())
 	panel.category_group = "虾蟹螺"
 	panel._filter("虾")
 	assert(panel.counter.text == "3 种")
@@ -59,7 +60,7 @@ func check() -> void:
 	assert(panel.selected.ends_with("_shrimp"))
 	panel.close()
 	assert(not paused and not root.disable_3d)
-	assert(w.fishes.size() == 83)
+	assert(w.fishes.size() == 83 + marine_count)
 	for detailed in [false, true]:
 		w.styles.set_style(detailed)
 		for snail in w.bottom_critters._snails:
@@ -89,7 +90,7 @@ func check() -> void:
 					if frame == 0: assert(s.state == colony.ShrimpState.TAIL_FLICK)
 					if s.state != colony.ShrimpState.TAIL_FLICK: break
 				assert(s.state == colony.ShrimpState.GRAZE)
-	print("SHOWROOM_OK entries=49 styles=2 jumps=192")
+	print("SHOWROOM_OK entries=%d styles=2 jumps=192" % (50 + marine_count))
 	quit()
 
 # Every directed edge of a closed surface has exactly one reverse edge.

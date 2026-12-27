@@ -411,7 +411,9 @@ func get_tip_deflection() -> float:
 
 
 func get_bait_world_pos() -> Vector3:
-	return bobber_pos + Vector3(0.0, -0.18, 0.0)
+	var bait := bobber_pos - Vector3.UP * 0.18
+	bait.y = maxf(bait.y, CreekTerrain.bed_y(bait.x, bait.z) + 0.035)
+	return bait
 
 
 func begin_charge(aim_world: Vector3) -> bool:

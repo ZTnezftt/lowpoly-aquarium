@@ -13,6 +13,22 @@ class_name MarineFishPack
 const FISH_SHADER: Shader = preload("res://shaders/fish_swim.gdshader")
 const Shapes = preload("res://scripts/marine_fish_shapes.gd")
 
+# Shader codes are independent of catalogue order. Zero keeps imported and
+# freshwater meshes on their original shading and deformation paths.
+const MOTION := {
+	"manta_ray": 2, "green_sea_turtle": 3, "dumbo_octopus": 4, "vampire_squid": 4,
+	"seahorse": 5, "leafy_seadragon": 5, "nautilus": 6, "green_moray": 7,
+	"pipefish": 7, "oarfish": 7, "ocean_sunfish": 8,
+}
+const PIGMENT := {
+	"emperor_angelfish": 1, "moorish_idol": 2, "copperband_butterfly": 3,
+	"lionfish": 4, "boxfish": 5, "spotted_box_puffer": 6, "green_sea_turtle": 7,
+	"mahi_mahi": 8, "lanternfish": 9, "sailfish": 10, "nautilus": 11,
+	"kelp_rockfish": 12, "blue_parrotfish": 13, "ghost_catshark": 14,
+	"blacktip_shark": 15, "hammerhead_shark": 15, "oarfish": 16,
+	"dumbo_octopus": 17, "vampire_squid": 18, "anglerfish": 19, "seahorse": 20, "leafy_seadragon": 21,
+	"green_moray": 22, "pipefish": 23, "ocean_sunfish": 24, "manta_ray": 25,
+}
 const BIOME_NAMES := ["珊瑚浅礁", "海藻奇境", "蔚蓝远洋", "幽蓝深海"]
 
 const ENTRIES: Array[Dictionary] = [
@@ -104,6 +120,23 @@ static func build(id: String, detailed: bool = true) -> Node3D:
 	return root
 
 
+# Bind the motion envelope at spawn. Changing mesh density must never push
+# a swimming animal away from the surface or change its path.
+static func swim_bounds(node: Node3D) -> AABB:
+	var mesh := node.get_node("FishMesh") as MeshInstance3D
+	var id: String = node.get_meta("marine_pack_id")
+	var padding := Vector3(1.30 * float(get_entry(id).swim_amp), 0.026, 0.0)
+	match id:
+		"manta_ray": padding = Vector3(0.058, 0.23, 0.0)
+		"green_sea_turtle": padding = Vector3(0.0, 0.17, 0.065)
+		"vampire_squid", "dumbo_octopus": padding = Vector3(0.065, 0.08, 0.065)
+		"seahorse", "leafy_seadragon": padding.x = 0.029
+		"nautilus": padding.y = 0.03
+		"ocean_sunfish": padding.x = 0.085
+	var box := mesh.get_aabb()
+	return AABB(box.position - padding, box.size + 2.0 * padding)
+
+
 static func set_detailed(node: Node3D, detailed: bool) -> void:
 	if node == null or not node.has_meta("marine_pack_id"):
 		return
@@ -149,7 +182,9 @@ static func _make_mat(kind: String, detailed: bool, entry: Dictionary) -> Shader
 	sm.resource_name = "%s%s" % ["Detail" if detailed else "", kind]
 	sm.set_shader_parameter("detailed", detailed)
 	sm.set_shader_parameter("patterned", false)
-	sm.set_shader_parameter("freshwater", 99) # enables crisp glossy eye iris/pupil shading without altering vertex color
+	var id := String(entry["id"])
+	sm.set_shader_parameter("marine_motion", MOTION.get(id, 1))
+	sm.set_shader_parameter("marine_pattern", PIGMENT.get(id, 0))
 	sm.set_shader_parameter("fin", kind == "Fin")
 	sm.set_shader_parameter("eye", kind == "Eye")
 	var emit_v := float(entry.get("base_emit", 0.08))

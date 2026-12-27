@@ -1,6 +1,6 @@
 # 浅滩自主觅食 · 实现交接
 
-**状态为待实现。** 已有基础见[生物 AI 架构审计](AI_ARCHITECTURE.md)。本文记录预期行为和建议实现顺序，参数与接口名可由实现者实测确定。代码路径相对 godot_project/scripts。
+本文保留最初的设计目标与实现建议。当前已接入浅滩双向觅食、撤离和饥饿计时，实际行为见[生物 AI 架构审计](AI_ARCHITECTURE.md)及 godot_project/tests/tidal_foraging_test.gd。下文代码路径相对 godot_project/scripts。
 
 ## 玩家应该看到什么
 

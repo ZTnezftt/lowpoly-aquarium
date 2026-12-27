@@ -990,6 +990,19 @@ func _setup_fish_materials(node: Node, freq: float, amp: float, phase: float, ba
 				if mname.begins_with("DetailSkin_") and orig_m is BaseMaterial3D:
 					skin = (orig_m as BaseMaterial3D).albedo_texture
 				var is_fw_mat: bool = orig_m is ShaderMaterial and orig_m.shader == shader_fish
+				# Marine meshes already have species-specific skin and motion uniforms.
+				# Keep tank lighting overrides out of the shared ocean/showroom materials.
+				if is_fw_mat and orig_m.get_shader_parameter("marine_motion"):
+					if not track:
+						mi.set_surface_override_material(s, orig_m.duplicate())
+						continue
+					var marine_key := "marine|%d" % orig_m.get_instance_id()
+					if not _fish_mat_cache.has(marine_key):
+						var local := orig_m.duplicate() as ShaderMaterial
+						_fish_mat_cache[marine_key] = local
+						fish_mats.append(local)
+					mi.set_surface_override_material(s, _fish_mat_cache[marine_key])
+					continue
 				var fw_id: int = int(orig_m.get_shader_parameter("freshwater")) if is_fw_mat else 0
 				var sm: ShaderMaterial = null
 				var cache_key := ""
@@ -1236,7 +1249,7 @@ func _refresh_school_description() -> void:
 	for id in CRITTER_GROUPS:
 		if id != "pleco": critters += stock_count(id)
 	if fishes.is_empty() and critters == 0:
-		school_description = "空缸 · 按 I 打开展台放鱼"
+		school_description = "空缸 · 在「布置鱼缸 → 生物」中放鱼"
 	elif fishes.is_empty():
 		school_description = "0 尾鱼 · %d 只虾蟹螺与奇趣生物" % critters
 	else:
@@ -1332,6 +1345,8 @@ func _spawn_procedural_fish(species: String, pos: Vector3, sc: float, speed: flo
 		"speed_var": rng.randf_range(0.90, 1.12),
 		"pause_t": rng.randf_range(0.0, 2.5),
 	})
+	if is_marine:
+		fishes.back()["swim_bounds"] = MarinePack.swim_bounds(inst)
 	fish_ai.init_fish(fishes.back())
 
 func _build_camera() -> void:
@@ -1976,8 +1991,8 @@ func _open_showroom_at(species_id: String = "") -> void:
 	if studio_dock != null and studio_dock.is_open and designer != null and designer.active:
 		_set_workbench_active(false)
 	_open_showroom()
-	if is_instance_valid(showroom) and not species_id.is_empty() and showroom.ids.has(species_id):
-		showroom._select(species_id)
+	if is_instance_valid(showroom) and not species_id.is_empty():
+		showroom.inspect(species_id)
 
 func _open_generator_tool(tool_idx: int) -> void:
 	focus.stop(self)

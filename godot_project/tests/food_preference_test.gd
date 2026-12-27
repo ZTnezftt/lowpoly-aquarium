@@ -2,6 +2,7 @@ extends SceneTree
 
 const FoodCatalog = preload("res://scripts/ai/food_catalog.gd")
 const Species = preload("res://scripts/ai/species.gd")
+const MarinePack = preload("res://scripts/marine_fish_pack.gd")
 const FreshwaterPack = preload("res://scripts/freshwater_fish_pack.gd")
 
 func _initialize() -> void:
@@ -45,11 +46,11 @@ func run() -> void:
 	assert(food_ids.size() == 6, "Expected 6 foods, got %d" % food_ids.size())
 	for fid in ["general_pellet", "floating_flake", "protein_pellet", "algae_wafer", "shrimp_pellet", "crab_pellet"]:
 		assert(FoodCatalog.has_food(fid), "Missing food %s" % fid)
-	assert(Species.SPECIES_PROFILES.size() == 21, "Expected 21 fish profiles, got %d" % Species.SPECIES_PROFILES.size())
+	assert(Species.SPECIES_PROFILES.size() == 21 + MarinePack.ENTRIES.size())
 	assert(Species.CRITTER_PROFILES.size() == 10, "Expected 10 critter profiles, got %d" % Species.CRITTER_PROFILES.size())
 
 	# 2. Verify model pack is display-only (no traits/diet fields)
-	for entry: Dictionary in FreshwaterPack.ENTRIES:
+	for entry: Dictionary in FreshwaterPack.ENTRIES + MarinePack.ENTRIES:
 		assert(not entry.has("traits"), "Model entry %s must not contain traits" % str(entry.get("id", "")))
 		assert(not entry.has("diet"), "Model entry %s must not contain diet" % str(entry.get("id", "")))
 

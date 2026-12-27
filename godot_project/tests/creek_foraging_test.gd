@@ -66,6 +66,15 @@ func run() -> void:
 		assert(m_dim >= 0.06 and m_dim <= 0.34, "Creature size out of realistic range: %s %.3f m" % [String(c["id"]), m_dim])
 	assert(zone_counts[0] > 0 and zone_counts[1] > 0 and zone_counts[2] > 0, "All 3 zones must have wild creatures: " + str(zone_counts))
 
+	var initial: bool = w.styles.detailed
+	for detail in [not initial, initial]:
+		creek.set_detailed(detail)
+		assert(w.styles.detailed == initial)
+		for c in creek._wild:
+			assert(c.node.position.is_equal_approx(c.pos))
+			if c.node.has_meta("fish_pack_id"):
+				assert(c.node.get_meta("fish_pack_detailed") == detail)
+
 	# 1. Zone 0 screenshot (下游浅滩)
 	await snap("shallows")
 

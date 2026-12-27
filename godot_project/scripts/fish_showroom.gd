@@ -21,6 +21,9 @@ const INVERTEBRATES := {
 const EXOTICS := {"moon_jelly":"月光水母", "axolotl":"六角恐龙", "reef_starfish":"朱红海星", "garden_eel":"斑点花园鳗"}
 # Default stage pose per critter: [heading, tilt].
 const POSES := {
+	"manta_ray":[2.78,0.99], "green_sea_turtle":[2.52,0.82], "hammerhead_shark":[2.05,0.67],
+	"dumbo_octopus":[2.86,0.16], "vampire_squid":[2.73,0.19], "lionfish":[2.25,0.22],
+	"anglerfish":[2.06,0.08], "nautilus":[1.89,0.13], "boxfish":[2.08,0.19],
 	"crab":[-0.47,0.44], "shrimp":[-1.13,0.40], "snail":[-1.08,0.22],
 	"moon_jelly":[0.0,0.16], "axolotl":[-1.15,0.30], "reef_starfish":[0.0,0.92], "garden_eel":[-0.28,0.19],
 }
@@ -169,12 +172,7 @@ func setup(host) -> void:
 	category_chips.clear()
 	for grp in ["全部","鱼类","海洋生物","虾蟹螺","奇趣生物","珊瑚与海葵","水草"]:
 		var gname: String = grp
-		var cb := ThemeUI.make_button(chip_flow, gname, func() -> void:
-			category_group = gname
-			for k in category_chips:
-				category_chips[k].set_pressed_no_signal(k == gname)
-			_filter(search.text)
-		, "chip", 13)
+		var cb := ThemeUI.make_button(chip_flow, gname, _set_category.bind(gname), "chip", 13)
 		cb.toggle_mode = true
 		cb.button_pressed = (gname == category_group)
 		category_chips[gname] = cb
@@ -290,6 +288,19 @@ func _update_list() -> void:
 		var n: int = world.stock_count(id) if categories[id] in ["鱼类","海洋生物","虾蟹螺","奇趣生物"] else 0
 		buttons[id].text = "%02d  %s  (%d)" % [ids.find(id)+1,names[id],n] if n > 0 else "%02d  %s" % [ids.find(id)+1,names[id]]
 
+func _set_category(group: String) -> void:
+	category_group = group
+	for k in category_chips:
+		category_chips[k].set_pressed_no_signal(k == group)
+	_filter(search.text)
+
+func inspect(id: String) -> void:
+	if not buttons.has(id): return
+	_select(id)
+	_set_category(categories[id])
+	# Wait for the list to reflow after hiding other categories.
+	get_tree().process_frame.connect(scroll.ensure_control_visible.bind(buttons[id]), CONNECT_ONE_SHOT)
+
 func _filter(text: String) -> void:
 	var matches := 0
 	for id in ids:
@@ -317,7 +328,7 @@ func _cycle(step: int) -> void:
 func _select(id: String) -> void:
 	selected = id
 	critter_clock = 0.0
-	still.visible = id.ends_with("_shrimp") or id.ends_with("_crab") or id.ends_with("_snail")
+	still.visible = MarinePack.has_species(id) or id.ends_with("_shrimp") or id.ends_with("_crab") or id.ends_with("_snail")
 	for key in buttons: buttons[key].set_pressed_no_signal(key == id)
 	_build_model()
 	_change(0)
@@ -407,6 +418,8 @@ func _build_model() -> void:
 		else:
 			asset = MarinePack.build(id,styles.detailed) if MarinePack.has_species(id) else Pack.build(id,styles.detailed)
 	model.add_child(asset)
+	if MarinePack.has_species(id):
+		asset.get_node("FishMesh").set_instance_shader_parameter("pose_time", critter_clock)
 	if id == "ray":
 		asset.ray_material.set_shader_parameter("limits",Vector2(5,5))
 		asset.ray_material.set_shader_parameter("lift",0.065)
@@ -449,6 +462,7 @@ func _releasable() -> bool:
 	return categories[selected] in ["鱼类","海洋生物","虾蟹螺","奇趣生物"]
 
 func _unit() -> String:
+	if selected in ["green_sea_turtle", "vampire_squid", "dumbo_octopus", "nautilus"]: return "只"
 	return "尾" if categories[selected] in ["鱼类","海洋生物"] or selected.ends_with("_shrimp") or selected == "axolotl" else "只"
 
 func _change(_delta: int) -> void:
@@ -463,6 +477,7 @@ func _change(_delta: int) -> void:
 func _reset() -> void:
 	spin.button_pressed = false
 	heading = -PI/2 if selected in ["pleco","ray"] else PI/2
+	if MarinePack.has_species(selected): heading = 1.78
 	tilt = 0.84 if selected == "ray" else 0.11
 	if selected in plants:
 		heading = -0.28
@@ -531,6 +546,9 @@ func _process(delta: float) -> void:
 	if selected == "ray":
 		asset.ray_material.set_shader_parameter("clock",clock)
 		asset.ray_material.set_shader_parameter("beat",clock*5.0)
+	elif MarinePack.has_species(selected):
+		if not still.button_pressed: critter_clock += delta
+		asset.get_node("FishMesh").set_instance_shader_parameter("pose_time", critter_clock)
 	elif world != null and world.CRITTER_GROUPS.has(selected):
 		var kind: String = world.CRITTER_GROUPS[selected]
 		if colonies.has(kind):

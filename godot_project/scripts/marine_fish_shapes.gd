@@ -18,6 +18,46 @@ class SurfBuf:
 	var colors := PackedColorArray()
 	var uvs := PackedVector2Array()
 	var indices := PackedInt32Array()
+	var seams: Array[Vector2i] = []
+	# The body owns the analytic cross sections. Fins and eyes sample the same
+	# profile in either LOD, independent of the number of tessellation rings.
+	var torso: SurfBuf
+	var profile: Callable
+	var z_range: Vector2
+	var exponent: float
+
+	func section_at(z: float) -> Vector4:
+		return profile.call(clampf(inverse_lerp(z_range.x, z_range.y, z), 0.0, 1.0))
+
+	func flank_x(z: float, y: float) -> float:
+		var q := section_at(z)
+		var h := q.y if y >= q.w else q.z
+		var t := clampf(absf(y - q.w) / maxf(0.001, h), 0.0, 1.0)
+		return q.x * pow(maxf(0.0, 1.0 - pow(t, 2.0 / exponent)), exponent * 0.5)
+
+	func embed_root(p: Vector3) -> Vector3:
+		var q := section_at(p.z)
+		p.y = q.w + clampf(p.y - q.w, -q.z * 0.72, q.y * 0.72)
+		var width := flank_x(p.z, p.y) * 0.86
+		p.x = clampf(p.x, -width, width)
+		return p
+
+	func close_rings(start: int, rows: int, cols: int) -> void:
+		for i in range(rows + 1):
+			var first := start + i * (cols + 1)
+			verts[first + cols] = verts[first]
+			colors[first + cols] = colors[first]
+			seams.append(Vector2i(first, first + cols))
+
+	func cap_ring(first: int, cols: int, center: Vector3, reverse: bool) -> void:
+		var idx := verts.size()
+		verts.append(center)
+		colors.append(colors[first])
+		uvs.append(uvs[first])
+		for j in range(cols):
+			indices.append(idx)
+			indices.append(first + j + int(reverse))
+			indices.append(first + j + int(not reverse))
 
 	func add_grid(rows: int, cols: int, eval_fn: Callable, flip_winding: bool = false) -> void:
 		var start: int = verts.size()
@@ -51,13 +91,19 @@ class SurfBuf:
 		color_fn: Callable,
 		boxiness: float = 1.0
 	) -> void:
+		z_range = Vector2(z_front, z_back)
+		exponent = boxiness
+		profile = func(u: float) -> Vector4:
+			var q: Vector4 = profile_fn.call(u)
+			# Preserve a narrow caudal peduncle instead of pinching to a point.
+			q.x = maxf(q.x, 0.014)
+			q.y = maxf(q.y, 0.024 if u > 0.8 else 0.012)
+			q.z = maxf(q.z, 0.024 if u > 0.8 else 0.012)
+			return q
+		var start := verts.size()
 		var eval_fn: Callable = func(u: float, v: float) -> Array:
 			var z: float = lerpf(z_front, z_back, u)
-			var prof: Vector4 = profile_fn.call(u) as Vector4
-			var hw: float = maxf(0.0018, prof.x)
-			var hu: float = maxf(0.0018, prof.y)
-			var hd: float = maxf(0.0018, prof.z)
-			var yc: float = prof.w
+			var prof: Vector4 = section_at(z)
 			var theta: float = v * TAU
 			var st: float = sin(theta)
 			var ct: float = cos(theta)
@@ -65,14 +111,17 @@ class SurfBuf:
 			if boxiness < 0.999:
 				st = signf(st) * pow(absf(st), boxiness)
 				ct = signf(ct) * pow(absf(ct), boxiness)
-			var sx: float = st * hw
-			var sy: float = (hu if ct >= 0.0 else hd) * ct + yc
+			var sx: float = st * prof.x
+			var sy: float = (prof.y if ct >= 0.0 else prof.z) * ct + prof.w
 			var col: Color = color_fn.call(u, v, Vector3(sx, sy, z), ct) as Color
 			# Subtle gill-cover crease shadow around u = 0.24
 			var gill := exp(-pow((u - 0.24) / 0.022, 2.0)) * clampf(absf(st) - 0.2, 0.0, 1.0)
 			col = col.darkened(gill * 0.14)
 			return [Vector3(sx, sy, z), col, Vector2(u, v)]
-		add_grid(rows, cols, eval_fn, false)
+		add_grid(rows, cols, eval_fn)
+		close_rings(start, rows, cols)
+		cap_ring(start, cols, Vector3(0, section_at(z_front).w, z_front), true)
+		cap_ring(start + rows * (cols + 1), cols, Vector3(0, section_at(z_back).w, z_back), false)
 
 	# Curved sculpted fin blade with embedded base & gentle camber; UV.x=0 root->1 tip, UV.y=0->1 span
 	func add_curved_fin(
@@ -86,7 +135,9 @@ class SurfBuf:
 		var eval_fn: Callable = func(u: float, v: float) -> Array:
 			var p0: Vector3 = root_fn.call(v) as Vector3
 			var p1: Vector3 = tip_fn.call(v) as Vector3
-			if embed < 0.999:
+			if torso != null and torso.profile.is_valid():
+				p0 = torso.embed_root(p0)
+			elif embed < 0.999:
 				p0 = Vector3(p0.x * embed, p0.y * embed, p0.z)
 			var p: Vector3 = p0.lerp(p1, u)
 			p.z += curve_z * sin(v * PI) * u * u
@@ -101,14 +152,22 @@ class SurfBuf:
 	func add_ellipsoid(center: Vector3, radii: Vector3, rows: int, cols: int, color_fn: Callable, rot: Vector3 = Vector3.ZERO) -> void:
 		var b := Basis.from_euler(rot) if rot != Vector3.ZERO else Basis.IDENTITY
 		var eval_fn: Callable = func(u: float, v: float) -> Array:
-			var lat: float = PI * (0.5 - u)
+			var lat: float = PI * (0.5 - (1.0 + u * (rows - 2)) / rows)
 			var lon: float = v * TAU
 			var dir := Vector3(cos(lat) * sin(lon), sin(lat), cos(lat) * cos(lon))
 			var local_p := Vector3(dir.x * radii.x, dir.y * radii.y, dir.z * radii.z)
 			var pos: Vector3 = center + (b * local_p)
 			var col: Color = color_fn.call(dir) as Color
 			return [pos, col, Vector2(dir.z, dir.y)]
-		add_grid(rows, cols, eval_fn, false)
+		var start := verts.size()
+		# One vertex per pole, including the projected iris UV.
+		add_grid(rows - 2, cols, eval_fn)
+		close_rings(start, rows - 2, cols)
+		for end in 2:
+			var dir := Vector3.DOWN if end else Vector3.UP
+			cap_ring(start + end * (rows - 2) * (cols + 1), cols, center + b * dir * radii.y, end == 0)
+			colors[-1] = color_fn.call(dir)
+			uvs[-1] = Vector2(0.0, dir.y)
 
 	# Parallel-transport tube: ZERO twisting or pinching on curved seahorses, shells & tentacles!
 	func add_smooth_tube(
@@ -159,47 +218,53 @@ class SurfBuf:
 			var pos: Vector3 = c + (n * (cos(a) * r * scale_xy.x) + bn * (sin(a) * r * scale_xy.y))
 			var col: Color = color_fn.call(u, v) as Color
 			return [pos, col, Vector2(u, v)]
-		add_grid(segs_len, segs_rad, eval_fn, false)
-		var stride := segs_rad + 1
+		add_grid(segs_len, segs_rad, eval_fn, true)
+		close_rings(start_idx, segs_len, segs_rad)
 		if cap_start:
-			var cs := verts.size()
-			verts.append(centers[0])
-			colors.append(color_fn.call(0.0, 0.0) as Color)
-			uvs.append(Vector2.ZERO)
-			for j: int in range(segs_rad):
-				indices.append(cs); indices.append(start_idx + j + 1); indices.append(start_idx + j)
+			cap_ring(start_idx, segs_rad, centers[0], false)
 		if cap_end:
-			var ce := verts.size()
-			var last_row := start_idx + segs_len * stride
-			verts.append(centers[segs_len])
-			colors.append(color_fn.call(1.0, 0.0) as Color)
-			uvs.append(Vector2(1.0, 0.0))
-			for j: int in range(segs_rad):
-				indices.append(ce); indices.append(last_row + j); indices.append(last_row + j + 1)
+			cap_ring(start_idx + segs_len * (segs_rad + 1), segs_rad, centers[-1], true)
 
-	func add_eye_pair(pos: Vector3, radius: float, iris_col: Color, detailed: bool) -> void:
+	func add_eye_pair(pos: Vector3, radius: float, iris_col: Color, detailed: bool, yaw := 0.0) -> void:
 		var rows := 10 if detailed else 6
-		var cols := 12 if detailed else 7
+		var cols := 16 if detailed else 8
+		if torso != null and torso.profile.is_valid():
+			var q := torso.section_at(pos.z)
+			pos.y = minf(pos.y, q.w + q.y * 0.65)
+			pos.x = torso.flank_x(pos.z, pos.y) - radius * 0.12
 		for sx: float in [-1.0, 1.0]:
 			var ep := Vector3(pos.x * sx, pos.y, pos.z)
-			add_ellipsoid(ep, Vector3(radius * 0.90, radius, radius), rows, cols, func(_d: Vector3) -> Color: return iris_col)
+			add_ellipsoid(ep, Vector3(radius * 0.90, radius, radius), rows, cols, func(_d: Vector3) -> Color: return iris_col, Vector3(0,yaw*sx,0))
 
 	func commit_to(mesh: ArrayMesh, mat: Material) -> void:
 		if verts.is_empty() or indices.is_empty():
 			return
 		var normals := PackedVector3Array()
 		normals.resize(verts.size())
-		for i: int in range(normals.size()):
-			normals[i] = Vector3.ZERO
+		# A tapered blade may converge at a single tip. Drop collapsed faces
+		# before uploading and before computing area-weighted vertex normals.
+		var keep := 0
 		for i: int in range(0, indices.size(), 3):
 			var ia: int = indices[i]
 			var ib: int = indices[i + 1]
 			var ic: int = indices[i + 2]
 			var fn: Vector3 = (verts[ic] - verts[ia]).cross(verts[ib] - verts[ia])
-			normals[ia] += fn; normals[ib] += fn; normals[ic] += fn
+			if fn.length_squared() <= 1e-20:
+				continue
+			indices[keep] = ia
+			indices[keep+1] = ib
+			indices[keep+2] = ic
+			keep += 3
+			normals[ia] += fn
+			normals[ib] += fn
+			normals[ic] += fn
+		indices.resize(keep)
+		for pair in seams:
+			normals[pair.x] += normals[pair.y]
+			normals[pair.y] = normals[pair.x]
 		for i: int in range(normals.size()):
 			var n: Vector3 = normals[i]
-			normals[i] = n.normalized() if n.length_squared() > 1e-10 else Vector3.UP
+			normals[i] = n.normalized() if n.length_squared() > 1e-20 else Vector3.UP
 		var linear_cols := PackedColorArray()
 		linear_cols.resize(colors.size())
 		for i: int in range(colors.size()):
@@ -220,11 +285,13 @@ class SurfBuf:
 # Smoothstep Helper & Dispatch for All 32 Marine Species
 # =============================================================================
 static func _ss(edge0: float, edge1: float, x: float) -> float:
-	var t := clampf((x - edge0) / maxf(0.0001, edge1 - edge0), 0.0, 1.0)
+	var t := clampf((x - edge0) / (edge1 - edge0), 0.0, 1.0)
 	return t * t * (3.0 - 2.0 * t)
 
 
 static func build_species(id: String, body_buf: SurfBuf, fin_buf: SurfBuf, eye_buf: SurfBuf, detailed: bool) -> void:
+	fin_buf.torso = body_buf
+	eye_buf.torso = body_buf
 	match id:
 		"emperor_angelfish": _build_emperor_angelfish(body_buf, fin_buf, eye_buf, detailed)
 		"moorish_idol": _build_moorish_idol(body_buf, fin_buf, eye_buf, detailed)
@@ -269,30 +336,58 @@ static func _pectorals(f: SurfBuf, x: float, y: float, z: float, span: float, ch
 		f.add_curved_fin(7 if det else 4, 4 if det else 2,
 			func(v: float) -> Vector3: return Vector3(x * sx, y - 0.025 * v, z + chord * 0.42 * v),
 			func(v: float) -> Vector3:
-				var arc := sin(v * PI * 0.85 + 0.22)
-				return Vector3((x + span * arc) * sx, y - 0.04 * v + 0.018 * sin(v * PI), z + chord * (0.42 + v * 1.18)),
-			func(u: float, _v: float) -> Color: return col_a.lerp(col_b, u), 0.0, 0.88, 0.008)
+				var arc := sin(v * PI)
+				return Vector3((x + span * (0.45 + 0.48 * arc)) * sx, y - v * minf(chord*1.1,0.093) + 0.012 * arc, z + chord * (1.32 + 0.58 * arc - 0.46 * v)),
+			func(u: float, v: float) -> Color: return col_a.darkened(0.22).lerp(col_b, u * (1.0 - 0.32 * v)), 0.0, 0.88, 0.008)
 
 
 static func _pelvics(f: SurfBuf, x: float, y: float, z: float, drop: float, sweep_z: float, col_a: Color, col_b: Color, det: bool) -> void:
 	for sx: float in [-1.0, 1.0]:
 		f.add_curved_fin(5 if det else 3, 3 if det else 2,
 			func(v: float) -> Vector3: return Vector3(x * sx, y, z + v * 0.045),
-			func(v: float) -> Vector3: return Vector3((x + 0.025 + 0.02 * v) * sx, y - drop * (1.0 - v * 0.35), z + sweep_z + v * 0.055),
+			func(v: float) -> Vector3: return Vector3((x + 0.025 + 0.02 * v) * sx, y - drop * (1.0 - v * 0.73), z + sweep_z * (1.0 + 0.24*sin(PI*v)) + v * 0.012),
 			func(u: float, _v: float) -> Color: return col_a.lerp(col_b, u), 0.0, 0.88, 0.006)
 
 
+# A fork has a convex leading edge and a separate concave trailing edge.
+# Interpolating all rays from a single point collapses long lobes to wires.
 static func _caudal(f: SurfBuf, z_root: float, z_tip: float, h_root: float, h_tip: float, fork_depth: float, col_a: Color, col_b: Color, det: bool) -> void:
-	f.add_curved_fin(14 if det else 6, 6 if det else 3,
+	if fork_depth >= 0.10:
+		f.add_grid(6 if det else 3, 24 if det else 12, func(u: float, v: float) -> Array:
+			var t := 2.0 * v - 1.0
+			var edge := absf(t)
+			var front := lerpf(z_root, z_tip, pow(edge, 1.96))
+			var back := z_tip - minf(fork_depth, (z_tip - z_root) * 0.65) * (1.0 - pow(edge, 1.72))
+			var col := col_a.lerp(col_b, 0.25 * edge + 0.75 * u)
+			return [Vector3(0, t * h_tip, lerpf(front, back, u)), col, Vector2(u, v)])
+		return
+	f.add_curved_fin(16 if det else 8, 6 if det else 3,
 		func(v: float) -> Vector3: return Vector3(0.0, (v * 2.0 - 1.0) * h_root, z_root),
 		func(v: float) -> Vector3:
 			var t := v * 2.0 - 1.0
 			var edge := absf(t)
-			var fork := (1.0 - pow(edge, 1.6)) * fork_depth
-			var round_tip := 0.022 * pow(edge, 6.0) * signf(fork_depth if absf(fork_depth) > 0.001 else 1.0)
-			return Vector3(0.0, t * h_tip, z_tip - fork - round_tip),
+			var fork := (1.0 - pow(edge, 1.75)) * maxf(fork_depth, 0.0)
+			return Vector3(0.0, t * h_tip, z_tip - fork - 0.052 * pow(edge, 5.0)),
 		func(u: float, v: float) -> Color:
 			return col_a.lerp(col_b, clampf(u * 0.78 + absf(v * 2.0 - 1.0) * 0.25, 0.0, 1.0)), 0.003, 1.0, 0.008)
+
+
+# Tapered dorsal and anal fins follow the contour rather than a horizontal strip.
+static func _median(f: SurfBuf, start: float, end: float, height: float, sweep: float, base: Color, tip: Color, det: bool, spines := 0) -> void:
+	var side := signf(height)
+	var root := func(v: float) -> Vector3:
+		var z := lerpf(start, end, v)
+		var q := f.torso.section_at(z)
+		return Vector3(0, q.w + (q.y if side > 0 else -q.z), z)
+	f.add_curved_fin(maxi(16 if det else 8, 2 * spines), 5 if det else 3, root,
+		func(v: float) -> Vector3:
+			var p: Vector3 = root.call(v)
+			var arc := pow(maxf(0.0, sin(v * PI)), 0.68)
+			var rim := 1.0 - absf(sin(v * PI * spines)) * 0.17
+			p.y += height * (0.3 + 0.7 * arc) * rim
+			p.z += sweep * (0.38 + 0.62 * v + 0.28 * arc)
+			return p,
+		func(u: float, _v: float) -> Color: return base.lerp(tip, u * u), 0.002)
 
 
 # =============================================================================
@@ -308,11 +403,8 @@ static func _build_emperor_angelfish(b: SurfBuf, f: SurfBuf, e: SurfBuf, det: bo
 			var s := sin(pow(clampf(u, 0.0, 1.0), 0.76) * PI)
 			var ped := _ss(0.75, 1.0, u)
 			return Vector4(0.088 * s + 0.012 * ped, 0.31 * s + 0.032 * ped, 0.29 * s + 0.030 * ped, 0.0),
-		func(u: float, _v: float, p: Vector3, _ct: float) -> Color:
-			if u < 0.14: return rim.lerp(mask, _ss(0.08, 0.14, u))
-			if u < 0.24 and p.y > -0.10: return mask.lerp(rim, _ss(0.21, 0.24, u))
-			var band := sin((p.y * 26.0 + u * 6.0) * PI)
-			return royal.lerp(gold, _ss(-0.18, 0.22, band)))
+		func(_u: float, _v: float, _p: Vector3, _ct: float) -> Color: return royal)
+
 	f.add_curved_fin(16 if det else 6, 6 if det else 3,
 		func(v: float) -> Vector3: return Vector3(0.0, 0.28 * sin(lerpf(0.20, 0.94, v) * PI), lerpf(-0.28, 0.29, v)),
 		func(v: float) -> Vector3: return Vector3(0.0, lerpf(0.22, 0.38, sin(v * PI)) + 0.08 * v * v, lerpf(-0.22, 0.45, v)),
@@ -334,24 +426,19 @@ static func _build_moorish_idol(b: SurfBuf, f: SurfBuf, e: SurfBuf, det: bool) -
 	b.add_fish_body(32 if det else 14, 20 if det else 10, -0.47, 0.34,
 		func(u: float) -> Vector4:
 			var snout := (1.0 - _ss(0.0, 0.20, u))
-			var body_u := _ss(0.14, 1.0, u)
+			var body_u := _ss(0.095, 1.0, u)
 			var s := sin(pow(clampf(body_u, 0.0, 1.0), 0.80) * PI)
-			return Vector4(0.062 * s + 0.018 * snout, 0.34 * s + 0.024 * snout, 0.31 * s + 0.018 * snout, -0.02 * snout),
-		func(u: float, _v: float, p: Vector3, _ct: float) -> Color:
-			if u < 0.10: return gold.lerp(blk, _ss(0.07, 0.10, u))
-			if u < 0.23: return blk.lerp(white, _ss(0.20, 0.23, u))
-			if u < 0.45: return white.lerp(blk, _ss(0.42, 0.45, u))
-			if u < 0.68: return blk.lerp(gold, _ss(0.65, 0.68, u))
-			if u < 0.83: return (gold if p.y > -0.10 else white).lerp(blk, _ss(0.80, 0.83, u))
-			return blk)
-	# Ultra-long gracefully curving dorsal pennant
-	f.add_curved_fin(16 if det else 7, 6 if det else 3,
-		func(v: float) -> Vector3: return Vector3(0.0, 0.28 * sin(lerpf(0.24, 0.90, v) * PI), lerpf(-0.22, 0.28, v)),
-		func(v: float) -> Vector3:
-			var pen := pow(maxf(0.0, 1.0 - v * 2.15), 1.35) * 0.48
-			var zz := lerpf(-0.08, 0.36, v) + pen * 1.05
-			return Vector3(0.0, 0.33 + pen * 0.92, zz),
-		func(u: float, v: float) -> Color: return white if v < 0.48 else gold.lerp(blk, u * 0.65), 0.002, 0.82, 0.016)
+			return Vector4(0.074 * s + 0.018 * snout, 0.33 * s + 0.024 * snout, 0.30 * s + 0.018 * snout, -0.02 * snout),
+		func(_u: float, _v: float, _p: Vector3, _ct: float) -> Color: return white)
+
+	# A tapering pennant curls past the tail independently of the short dorsal.
+	_median(f,-0.095,0.275,0.102,0.104,gold,blk,det)
+	f.add_grid(24 if det else 12,6 if det else 3,func(u: float,v: float) -> Array:
+		var w := 0.076*pow(1-u,2.45)+0.003
+		var p := Vector3(0.039*u*sin(u*TAU),0.071+0.463*sin(u*PI*0.76),-0.17+0.729*pow(u,1.58))
+		p.y += 0.053*u*sin(u*TAU)
+		p += Vector3(0,-u,1-u)*w*(2*v-1)
+		return [p,white.lerp(gold,0.46*(1-u)*v),Vector2(u,v)])
 	f.add_curved_fin(10 if det else 5, 5 if det else 2,
 		func(v: float) -> Vector3: return Vector3(0.0, -0.25 * sin(lerpf(0.32, 0.92, v) * PI), lerpf(-0.14, 0.28, v)),
 		func(v: float) -> Vector3: return Vector3(0.0, -lerpf(0.26, 0.40, sin(v * PI)), lerpf(-0.06, 0.39, v)),
@@ -365,8 +452,6 @@ static func _build_moorish_idol(b: SurfBuf, f: SurfBuf, e: SurfBuf, det: bool) -
 static func _build_copperband(b: SurfBuf, f: SurfBuf, e: SurfBuf, det: bool) -> void:
 	var white := Color("f7f6f0")
 	var copper := Color("e27020")
-	var edge_d := Color("6e3410")
-	var blk := Color("10151c")
 	b.add_fish_body(34 if det else 14, 20 if det else 10, -0.48, 0.33,
 		func(u: float) -> Vector4:
 			# Single seamless loft with graceful concave forehead tapering to forceps beak
@@ -376,20 +461,8 @@ static func _build_copperband(b: SurfBuf, f: SurfBuf, e: SurfBuf, det: bool) -> 
 			var hw := maxf(0.011, 0.066 * s + 0.012 * beak)
 			var hh := maxf(0.015, 0.30 * s + 0.014 * beak)
 			return Vector4(hw, hh, hh * 0.96, -0.015 * beak),
-		func(u: float, _v: float, p: Vector3, _ct: float) -> Color:
-			# Crisp black eye-spot ringed in white on rear dorsal!
-			var spot_d := Vector2((u - 0.77) * 2.4, (p.y - 0.145) * 1.4).length()
-			if spot_d < 0.095:
-				return blk.lerp(white, _ss(0.065, 0.095, spot_d))
-			var band := 0.0
-			for bc: float in [0.26, 0.46, 0.65, 0.85]:
-				var bd := absf(u - bc)
-				if bd < 0.055:
-					var m := 1.0 - _ss(0.036, 0.052, bd)
-					var rim := exp(-pow((bd - 0.038) / 0.008, 2.0))
-					var c_band := copper.lerp(edge_d, rim * 0.55)
-					return white.lerp(c_band, m)
-			return white.lerp(copper, band))
+		func(_u: float, _v: float, _p: Vector3, _ct: float) -> Color: return white)
+
 	f.add_curved_fin(14 if det else 6, 5 if det else 2,
 		func(v: float) -> Vector3: return Vector3(0.0, 0.26 * sin(v * PI), lerpf(-0.20, 0.29, v)),
 		func(v: float) -> Vector3: return Vector3(0.0, 0.34 * sin(v * PI) + 0.06, lerpf(-0.15, 0.38, v)),
@@ -407,73 +480,79 @@ static func _build_copperband(b: SurfBuf, f: SurfBuf, e: SurfBuf, det: bool) -> 
 static func _build_lionfish(b: SurfBuf, f: SurfBuf, e: SurfBuf, det: bool) -> void:
 	var cream := Color("f2e4d0")
 	var maroon := Color("94241c")
-	b.add_fish_body(28 if det else 12, 18 if det else 10, -0.44, 0.34,
+	b.add_fish_body(32 if det else 16,20 if det else 10,-0.47,0.34,
 		func(u: float) -> Vector4:
-			var s := sin(pow(clampf(u, 0.0, 1.0), 0.72) * PI)
-			return Vector4(0.118 * s, 0.165 * s, 0.155 * s, 0.0),
-		func(u: float, _v: float, _p: Vector3, _ct: float) -> Color:
-			var st := _ss(-0.2, 0.2, sin(u * 42.0))
-			return maroon.lerp(cream, st))
-	# Sculpted scalloped basal dorsal webbing + 11 backward-curving venomous spines
-	f.add_curved_fin(22 if det else 10, 4,
-		func(v: float) -> Vector3: return Vector3(0.0, 0.125 * sin(lerpf(0.22, 0.88, v) * PI), lerpf(-0.25, 0.24, v)),
-		func(v: float) -> Vector3:
-			var scallop := 0.045 * absf(sin(v * PI * 10.0))
-			return Vector3(0.0, 0.20 + scallop, lerpf(-0.20, 0.30, v)),
-		func(u: float, v: float) -> Color: return maroon.lerp(cream, _ss(0.4, 0.6, sin(v * 34.0)) * (1.0 - u * 0.3)))
-	var spines := 11 if det else 7
-	for i: int in range(spines):
-		var tf := float(i) / float(maxi(1, spines - 1))
-		var zr := lerpf(-0.26, 0.19, tf)
-		var sp_h := lerpf(0.44, 0.22, absf(tf - 0.32))
-		f.add_smooth_tube(6, 5,
-			func(u: float) -> Vector3: return Vector3(0.0, 0.11 + sp_h * u, zr + 0.13 * u * u),
-			func(u: float) -> float: return lerpf(0.015, 0.004, u),
-			func(u: float, _v: float) -> Color: return maroon.lerp(cream, _ss(-0.2, 0.2, sin(u * 18.0))))
-	# Sweeping feathered pectoral wings
+			var s := pow(maxf(0,sin(pow(u,0.72)*PI)),0.86)
+			var chin := _ss(0.17,0,u)
+			return Vector4(0.135*s+0.023*chin,0.18*s,0.158*s+0.026*chin,-0.047*chin+0.017*s),
+		func(_u: float,_v: float,_p: Vector3,h: float) -> Color: return maroon.lerp(cream,0.47*_ss(-0.1,-1,h)))
+	# A graduated crown. Webbing grows from each ray and ends well
+	# below its free tip. The first rays point forward, the last sweep back.
+	var ray := func(u: float,v: float) -> Vector3:
+		var z := -0.285+0.486*v
+		var h := b.section_at(z).y
+		var l := 0.12+0.178*sin(PI*pow(v,0.62))
+		var sweep := (v-0.28)*0.36
+		return Vector3(0.019*sin(v*TAU*3)*u,h*0.78+u*l,z+sweep*u+0.071*u*u)
+	var stripe := func(u: float,v: float) -> Color:
+		var s := sin(19*u+v*3.7)
+		return maroon.lerp(cream,_ss(-0.04,0.22,s)*0.89).lerp(cream,_ss(0.85,1,u))
+	f.add_grid(6 if det else 3,40 if det else 20,func(u: float,v: float) -> Array:
+		var t := u*(0.71-0.21*absf(sin(10*PI*v)))
+		return [ray.call(t,v),stripe.call(t,v),Vector2(u,v)])
+	for i in 11:
+		var k := i/10.0
+		f.add_smooth_tube(9 if det else 5,5 if det else 4,
+			func(u: float) -> Vector3: return ray.call(u,k),
+			func(u: float) -> float: return lerpf(0.009,0.001,u),
+			func(u: float,_v: float) -> Color: return stripe.call(u,k))
+	# Eyebrow cirri and paired chin tassels.
+	for sx: float in [-1.0,1.0]:
+		for brow in [true,false]:
+			var base := Vector3(0.063*sx,0.069,-0.32) if brow else Vector3(0.03*sx,-0.053,-0.405)
+			f.add_grid(12 if det else 6,4,func(u: float,v: float) -> Array:
+				var w := (v-0.5)*0.042*sin(PI*u)*(1.0+0.45*cos(u*TAU*3.0))
+				var p := base+Vector3(sx*0.041*u,(0.148 if brow else -0.107)*u,w-0.035*sin(u*PI)+0.045*u*u)
+				return [p,stripe.call(u,0.48),Vector2(u,v)])
+	# Fanned pectorals with long, individually striped free rays.
 	for sx: float in [-1.0, 1.0]:
-		for k: int in range(6 if det else 3):
-			var kt := float(k) / float(5 if det else 2)
-			var ang := lerpf(-0.42, 0.72, kt)
-			f.add_curved_fin(3, 4,
-				func(v: float) -> Vector3: return Vector3(0.08 * sx, -0.02, -0.18 + kt * 0.12 + (v - 0.5) * 0.036),
-				func(v: float) -> Vector3: return Vector3((0.46 + 0.06 * sin(kt * PI)) * sx, -0.06 + sin(ang) * 0.19, -0.02 + kt * 0.26 + (v - 0.5) * 0.026),
-				func(u: float, _v: float) -> Color: return maroon.lerp(cream, _ss(-0.2, 0.2, sin(u * 16.0))), 0.0, 0.92, 0.01)
+		var root := func(v: float) -> Vector3: return Vector3(0.087*sx, 0.01-0.085*v, -0.21+0.09*v)
+		var tip := func(v: float) -> Vector3:
+			var arc := sin(v*PI)
+			var tips := 0.07*absf(sin(v*PI*9))
+			return Vector3(sx*(0.35+0.13*arc-tips),0.167-0.463*v,0.224-0.298*v+0.164*arc-tips)
+		f.add_curved_fin(36 if det else 18, 6 if det else 3, root, tip,
+			func(u: float, v: float) -> Color: return cream.lerp(maroon, 0.35 + 0.25*cos(u*18.0 + 3.0*v)), 0.0, 1.0, 0.0)
+		for i in 10:
+			var k := float(i) / 9.0
+			var p0: Vector3 = root.call(k)
+			var p1: Vector3 = tip.call(k)
+			f.add_smooth_tube(10 if det else 6, 5 if det else 3,
+				func(u: float) -> Vector3: return p0.lerp(p1,u*(1.13+0.07*sin(PI*k)))+Vector3(0,0.018*sin(PI*u),0),
+				func(u: float) -> float: return lerpf(0.009, 0.002, u),
+				func(u: float, _v: float) -> Color: return maroon.lerp(cream, _ss(-0.1,0.1,cos(22.0*u))))
 	_caudal(f, 0.31, 0.52, 0.065, 0.17, -0.04, cream, maroon, det)
-	f.add_curved_fin(8 if det else 4, 4,
-		func(v: float) -> Vector3: return Vector3(0.0, -0.11, lerpf(0.06, 0.28, v)),
-		func(v: float) -> Vector3: return Vector3(0.0, -0.24, lerpf(0.12, 0.38, v)),
-		func(u: float, _v: float) -> Color: return cream.lerp(maroon, u * 0.55))
-	e.add_eye_pair(Vector3(0.072, 0.055, -0.27), 0.029, Color("f0c65d"), det)
+	_median(f, 0.04, 0.24, -0.12, 0.10, maroon, cream, det, 4)
+	e.add_eye_pair(Vector3(0.072, 0.067, -0.321), 0.033, Color("f0c65d"), det)
 
 
 static func _build_boxfish(b: SurfBuf, f: SurfBuf, e: SurfBuf, det: bool, is_puffer: bool) -> void:
 	var base_c := Color("2b2424") if is_puffer else Color("f5c822")
-	var spot_c := Color("f5f3ec") if is_puffer else Color("1c1f24")
+	var spot_c := Color("b6cee0") if is_puffer else Color("926428")
 	var belly_c := Color("dfd5be") if is_puffer else Color("fff09e")
 	b.add_fish_body(28 if det else 12, 22 if det else 12, -0.40, 0.28,
 		func(u: float) -> Vector4:
-			var s := pow(sin(clampf(u, 0.0, 1.0) * PI), 0.42)
+			var s := pow(maxf(0.0, sin(u * PI)), 0.46 if is_puffer else 0.25) * (1.0 - 0.42 * _ss(0.68,1.0,u))
 			var ped := _ss(0.80, 1.0, u)
 			if is_puffer:
 				return Vector4(0.22 * s + 0.03 * ped, 0.21 * s + 0.03 * ped, 0.20 * s + 0.03 * ped, 0.0)
 			return Vector4(0.175 * s + 0.025 * ped, 0.175 * s + 0.025 * ped, 0.175 * s + 0.025 * ped, 0.0),
-		func(u: float, v: float, p: Vector3, ct: float) -> Color:
-			if ct < -0.55:
-				return belly_c.lerp(base_c, _ss(-0.55, -0.25, ct))
-			var dots := sin(u * 28.0) * cos(v * 24.0)
-			var dm := _ss(0.48, 0.68, dots)
-			return base_c.lerp(spot_c, dm),
+		func(_u: float, _v: float, _p: Vector3, ct: float) -> Color:
+			return belly_c.lerp(base_c, _ss(-0.9, -0.4, ct)),
 		1.0 if is_puffer else 0.56)
 	_pectorals(f, 0.17, -0.02, -0.10, 0.13, 0.09, base_c.lightened(0.2), Color("f8f2d8"), det)
-	f.add_curved_fin(7 if det else 3, 4,
-		func(v: float) -> Vector3: return Vector3(0.0, 0.15, lerpf(0.05, 0.20, v)),
-		func(v: float) -> Vector3: return Vector3(0.0, 0.27 * sin(v * PI * 0.8 + 0.2) + 0.04, lerpf(0.10, 0.27, v)),
-		func(u: float, _v: float) -> Color: return base_c.lerp(spot_c, u * 0.35))
-	f.add_curved_fin(6 if det else 3, 3,
-		func(v: float) -> Vector3: return Vector3(0.0, -0.15, lerpf(0.08, 0.21, v)),
-		func(v: float) -> Vector3: return Vector3(0.0, -0.24, lerpf(0.14, 0.27, v)),
-		func(u: float, _v: float) -> Color: return belly_c.lerp(base_c, u * 0.5))
+	_median(f, 0.035, 0.18, 0.115, 0.08, base_c, spot_c, det)
+	_median(f, 0.045, 0.19, -0.088, 0.08, base_c, belly_c, det)
 	_caudal(f, 0.26, 0.49, 0.058, 0.15, -0.04, base_c, spot_c, det)
 	e.add_eye_pair(Vector3(0.115, 0.075, -0.28), 0.036, Color("f0e0a0") if not is_puffer else Color("b8e6f0"), det)
 
@@ -489,20 +568,12 @@ static func _build_firefish(b: SurfBuf, f: SurfBuf, e: SurfBuf, det: bool) -> vo
 		func(u: float, _v: float, p: Vector3, _ct: float) -> Color:
 			if u < 0.20 and p.y > 0.015: return violet.lerp(ivory, _ss(0.10, 0.20, u))
 			return ivory.lerp(flame, _ss(0.40, 0.78, u)))
-	f.add_curved_fin(8 if det else 4, 5 if det else 2,
-		func(v: float) -> Vector3: return Vector3(0.0, 0.09, lerpf(-0.22, -0.03, v)),
-		func(v: float) -> Vector3:
-			var tall := pow(1.0 - v, 1.25) * 0.34
-			return Vector3(0.0, 0.15 + tall, lerpf(-0.08, 0.24, v) + tall * 0.42),
-		func(u: float, _v: float) -> Color: return ivory.lerp(flame, u))
-	f.add_curved_fin(10 if det else 4, 4,
-		func(v: float) -> Vector3: return Vector3(0.0, 0.08, lerpf(0.0, 0.30, v)),
-		func(v: float) -> Vector3: return Vector3(0.0, 0.175, lerpf(0.04, 0.36, v)),
-		func(u: float, _v: float) -> Color: return flame.lerp(Color("ffbe33"), u))
-	f.add_curved_fin(10 if det else 4, 4,
-		func(v: float) -> Vector3: return Vector3(0.0, -0.08, lerpf(0.04, 0.30, v)),
-		func(v: float) -> Vector3: return Vector3(0.0, -0.165, lerpf(0.08, 0.36, v)),
-		func(u: float, _v: float) -> Color: return flame.lerp(Color("ffbe33"), u))
+	f.add_curved_fin(8, 8 if det else 4,
+		func(v: float) -> Vector3: return Vector3(0, 0.075, lerpf(-0.255, -0.145, v)),
+		func(v: float) -> Vector3: return Vector3(0, 0.48 - 0.32 * pow(v, 2.2), -0.118 + v * 0.052),
+		func(u: float, _v: float) -> Color: return ivory.lerp(flame, u*u))
+	_median(f, -0.105, 0.265, 0.087, 0.068, flame, Color("ffbe33"), det)
+	_median(f, 0.01, 0.265, -0.088, 0.069, flame, Color("d62228"), det)
 	_caudal(f, 0.33, 0.54, 0.052, 0.135, -0.03, flame, Color("ffd244"), det)
 	_pectorals(f, 0.055, -0.02, -0.18, 0.11, 0.06, ivory, Color("f8d6c0"), det)
 	e.add_eye_pair(Vector3(0.042, 0.032, -0.32), 0.024, Color("d4c4f4"), det)
@@ -513,18 +584,12 @@ static func _build_anthias(b: SurfBuf, f: SurfBuf, e: SurfBuf, det: bool) -> voi
 	var amber := Color("f89c32")
 	b.add_fish_body(28 if det else 12, 18 if det else 10, -0.46, 0.30,
 		func(u: float) -> Vector4:
-			var s := sin(pow(clampf(u, 0.0, 1.0), 0.72) * PI)
+			var s := pow(maxf(0.0, sin(pow(u, 0.72) * PI)), 0.81)
 			return Vector4(0.076 * s, 0.165 * s, 0.152 * s, 0.0),
 		func(_u: float, _v: float, p: Vector3, _ct: float) -> Color:
 			return amber.lerp(mag, _ss(-0.08, 0.14, p.y)))
-	f.add_curved_fin(12 if det else 5, 4,
-		func(v: float) -> Vector3: return Vector3(0.0, 0.145 * sin(lerpf(0.20, 0.90, v) * PI), lerpf(-0.22, 0.26, v)),
-		func(v: float) -> Vector3: return Vector3(0.0, 0.24, lerpf(-0.14, 0.34, v)),
-		func(u: float, _v: float) -> Color: return mag.lerp(Color("ff7ad8"), u))
-	f.add_curved_fin(8 if det else 4, 3,
-		func(v: float) -> Vector3: return Vector3(0.0, -0.13 * sin(lerpf(0.32, 0.90, v) * PI), lerpf(-0.04, 0.26, v)),
-		func(v: float) -> Vector3: return Vector3(0.0, -0.22, lerpf(0.02, 0.34, v)),
-		func(u: float, _v: float) -> Color: return amber.lerp(mag, u))
+	_median(f, -0.24, 0.22, 0.092, 0.10, mag, Color("ff94c2"), det, 8)
+	_median(f, -0.04, 0.21, -0.086, 0.10, amber, mag, det)
 	_caudal(f, 0.27, 0.56, 0.058, 0.25, 0.23, mag, amber, det)
 	_pectorals(f, 0.06, -0.04, -0.18, 0.12, 0.07, amber, Color("ffb8e2"), det)
 	_pelvics(f, 0.022, -0.12, -0.12, 0.09, 0.08, amber, mag, det)
@@ -537,18 +602,12 @@ static func _build_chromis(b: SurfBuf, f: SurfBuf, e: SurfBuf, det: bool) -> voi
 	var belly := Color("d6fbfa")
 	b.add_fish_body(28 if det else 12, 18 if det else 10, -0.46, 0.29,
 		func(u: float) -> Vector4:
-			var s := sin(pow(clampf(u, 0.0, 1.0), 0.72) * PI)
+			var s := pow(maxf(0.0, sin(pow(u, 0.72) * PI)), 0.81)
 			return Vector4(0.076 * s, 0.172 * s, 0.160 * s, 0.0),
 		func(_u: float, _v: float, p: Vector3, _ct: float) -> Color:
 			return belly.lerp(cyan.lerp(sea_green, 0.32), _ss(-0.10, 0.12, p.y)))
-	f.add_curved_fin(10 if det else 5, 4,
-		func(v: float) -> Vector3: return Vector3(0.0, 0.155 * sin(lerpf(0.2, 0.9, v) * PI), lerpf(-0.20, 0.24, v)),
-		func(v: float) -> Vector3: return Vector3(0.0, 0.235, lerpf(-0.14, 0.32, v)),
-		func(u: float, _v: float) -> Color: return cyan.lerp(belly, u * 0.45))
-	f.add_curved_fin(8 if det else 4, 3,
-		func(v: float) -> Vector3: return Vector3(0.0, -0.14 * sin(lerpf(0.32, 0.9, v) * PI), lerpf(-0.04, 0.24, v)),
-		func(v: float) -> Vector3: return Vector3(0.0, -0.22, lerpf(0.02, 0.30, v)),
-		func(u: float, _v: float) -> Color: return cyan.lerp(belly, u * 0.55))
+	_median(f, -0.18, 0.22, 0.06, 0.07, sea_green, cyan, det)
+	_median(f, -0.025, 0.21, -0.063, 0.07, cyan, belly, det)
 	_caudal(f, 0.26, 0.52, 0.058, 0.21, 0.15, cyan, belly, det)
 	_pectorals(f, 0.058, -0.04, -0.18, 0.11, 0.07, cyan, belly, det)
 	e.add_eye_pair(Vector3(0.046, 0.036, -0.31), 0.025, Color("b8f4ff"), det)
@@ -566,79 +625,136 @@ static func _build_garibaldi(b: SurfBuf, f: SurfBuf, e: SurfBuf, det: bool) -> v
 			return Vector4(0.098 * s, 0.275 * s, 0.255 * s, 0.0),
 		func(_u: float, _v: float, p: Vector3, _ct: float) -> Color:
 			return tang.lerp(gold, _ss(0.10, -0.22, p.y) * 0.55))
-	f.add_curved_fin(14 if det else 6, 5,
-		func(v: float) -> Vector3: return Vector3(0.0, 0.24 * sin(lerpf(0.22, 0.92, v) * PI), lerpf(-0.22, 0.28, v)),
-		func(v: float) -> Vector3: return Vector3(0.0, 0.34 * sin(v * PI) + 0.05, lerpf(-0.18, 0.39, v)),
-		func(u: float, _v: float) -> Color: return tang.lerp(gold, u * 0.35))
-	f.add_curved_fin(10 if det else 4, 4,
-		func(v: float) -> Vector3: return Vector3(0.0, -0.22 * sin(lerpf(0.32, 0.92, v) * PI), lerpf(-0.10, 0.28, v)),
-		func(v: float) -> Vector3: return Vector3(0.0, -0.32 * sin(v * PI) - 0.03, lerpf(-0.08, 0.37, v)),
-		func(u: float, _v: float) -> Color: return tang.lerp(gold, u * 0.35))
+	_median(f, -0.26, 0.23, 0.072, 0.10, tang, gold, det, 10)
+	_median(f, -0.08, 0.23, -0.078, 0.10, tang, gold, det)
 	_caudal(f, 0.29, 0.51, 0.085, 0.215, 0.06, tang, gold, det)
 	_pectorals(f, 0.072, -0.05, -0.18, 0.13, 0.09, tang, gold, det)
 	_pelvics(f, 0.025, -0.21, -0.12, 0.11, 0.08, tang, gold, det)
 	e.add_eye_pair(Vector3(0.056, 0.068, -0.30), 0.028, Color("ffd28c"), det)
 
 
+# Control points store (z, y, radius). Interpolate radius together with the
+# centreline so the neck and the curled tail have no hard step between rings.
+static func _spine(points: Array[Vector3], u: float) -> Vector3:
+	var t := u * (points.size() - 1)
+	var i := mini(int(t), points.size() - 2)
+	return points[i].cubic_interpolate(points[i + 1], points[maxi(0,i-1)], points[mini(i+2,points.size()-1)], t-i)
+
+
+# Fronds have a narrow petiole, a folded blade and uneven, recurved lobes.
+static func _frond(b: SurfBuf, f: SurfBuf, base: Vector3, reach: Vector3, width: float, bend: float, det: bool) -> Vector3:
+	var cross_axis := Vector3(0,-reach.z,reach.y).normalized()
+	var rib := func(u: float) -> Vector3:
+		var bow := bend*(sin(PI*u)+0.32*sin(TAU*u))
+		return base+u*reach+cross_axis*bow+Vector3.RIGHT*0.019*sin(PI*u)
+	b.add_smooth_tube(8 if det else 4,5 if det else 3,
+		func(u: float) -> Vector3: return rib.call(u*0.60),
+		func(u: float) -> float: return lerpf(0.0036,0.0008,u),
+		func(u: float,_v: float) -> Color: return Color("608127").lerp(Color("f9d667"),u))
+	f.add_grid(20 if det else 10,6 if det else 4,func(u: float,v: float) -> Array:
+		var side := 2*v-1
+		var wave := sin(PI*u)
+		var lobes := 0.73 + 0.23*sin(17.0*u+side) + 0.08*sin(u*29-side)
+		var w := width*(0.07*(1-u)+wave*lobes*_ss(0.14,0.5,u))
+		var p: Vector3 = rib.call(u)+cross_axis*(side*w)
+		p.x += w*(0.63*absf(side)+side*0.65*cos(5*u))
+		var col := Color("216454").lerp(Color("bace43"),_ss(0.17,0.93,u))
+		col = col.lerp(Color("fff1a1"),0.65*pow(absf(side),5)+0.21*u)
+		return [p,col,Vector2(u,v)])
+	return rib.call(0.30)
+
+
 static func _build_seahorse(b: SurfBuf, f: SurfBuf, e: SurfBuf, det: bool, leafy: bool) -> void:
-	var c_main := Color("c99224") if not leafy else Color("b47c28")
-	var c_dark := Color("7a5010") if not leafy else Color("4a6e22")
-	var spine_fn: Callable = func(u: float) -> Vector3:
-		if u < 0.20:
-			var st := u / 0.20
-			return Vector3(0.0, lerpf(0.31, 0.32, st), lerpf(-0.27, -0.04, st))
-		elif u < 0.62:
-			var bt := (u - 0.20) / 0.42
-			return Vector3(0.0, lerpf(0.32, -0.10, bt), lerpf(-0.04, 0.02, bt) - sin(bt * PI) * 0.055)
-		else:
-			var tt := (u - 0.62) / 0.38
-			var a := tt * PI * 1.65
-			var r := lerpf(0.11, 0.040, tt)
-			return Vector3(0.0, -0.19 - sin(a) * r, -0.03 + cos(a) * r)
-	var rad_fn: Callable = func(u: float) -> float:
-		var rib := 1.0 + 0.08 * sin(u * 68.0) if (u > 0.22 and u < 0.85) else 1.0
-		if u < 0.05: return lerpf(0.028, 0.019, u / 0.05) # flared trumpet tip!
-		if u < 0.20: return lerpf(0.019, 0.048, (u - 0.05) / 0.15)
-		if u < 0.60: return (0.052 + sin(((u - 0.20) / 0.40) * PI) * 0.072) * rib
-		return lerpf(0.052, 0.011, (u - 0.60) / 0.40) * rib
-	b.add_smooth_tube(38 if det else 18, 12 if det else 7, spine_fn, rad_fn,
-		func(u: float, _v: float) -> Color: return c_main.lerp(c_dark, 0.42 + 0.42 * sin(u * 40.0)), Vector2(0.88, 1.0), true, true)
-	# Flared coronet crown flush on top of skull
-	b.add_smooth_tube(5, 8,
-		func(u: float) -> Vector3: return Vector3(0.0, lerpf(0.32, 0.40, u), lerpf(-0.04, -0.01, u)),
-		func(u: float) -> float: return lerpf(0.040, 0.052, u),
-		func(u: float, _v: float) -> Color: return c_dark.lerp(c_main, u * 0.4), Vector2.ONE, false, true)
-	# Fluttering fan dorsal fin
-	f.add_curved_fin(8 if det else 4, 4,
-		func(v: float) -> Vector3: return Vector3(0.0, lerpf(0.03, 0.17, v), 0.04),
-		func(v: float) -> Vector3: return Vector3(0.0, lerpf(0.00, 0.20, v), 0.17 + 0.03 * sin(v * PI)),
-		func(u: float, _v: float) -> Color: return Color("f2cf78").lerp(c_main, u * 0.5), 0.0, 0.90, 0.012)
+	# Stations store z, y and radius. Start at the flared mouth so the
+	# long snout, brow, neck and tail are one closed mesh.
+	var points: Array[Vector3] = [
+		Vector3(-0.288,0.213,0.024),Vector3(-0.253,0.218,0.016),Vector3(-0.191,0.234,0.019),
+		Vector3(-0.147,0.256,0.037),Vector3(-0.107,0.281,0.065),Vector3(-0.052,0.311,0.063),
+		Vector3(0.013,0.29,0.047),Vector3(0.031,0.225,0.041),Vector3(0.005,0.154,0.054),
+		Vector3(-0.026,0.083,0.083),Vector3(-0.035,-0.003,0.089),Vector3(-0.005,-0.087,0.071),
+		Vector3(0.056,-0.154,0.049),Vector3(0.101,-0.221,0.035),Vector3(0.097,-0.304,0.029),
+		Vector3(0.049,-0.37,0.024),Vector3(-0.035,-0.392,0.019),Vector3(-0.1,-0.348,0.016),
+		Vector3(-0.108,-0.287,0.013),Vector3(-0.07,-0.244,0.011),Vector3(-0.015,-0.246,0.009),
+		Vector3(0.005,-0.281,0.007),Vector3(-0.013,-0.31,0.004),Vector3(-0.04,-0.309,0.001)]
 	if leafy:
-		var leaf_pts := [
-			[Vector3(0.0, 0.34, -0.03), Vector3(0.0, 0.56, 0.10)],
-			[Vector3(0.04, 0.22, 0.02), Vector3(0.25, 0.30, 0.16)],
-			[Vector3(-0.04, 0.22, 0.02), Vector3(-0.25, 0.30, 0.16)],
-			[Vector3(0.04, 0.05, 0.06), Vector3(0.22, -0.05, 0.25)],
-			[Vector3(-0.04, 0.05, 0.06), Vector3(-0.22, -0.05, 0.25)],
-			[Vector3(0.03, -0.06, -0.05), Vector3(0.16, -0.20, -0.18)],
-			[Vector3(-0.03, -0.06, -0.05), Vector3(-0.16, -0.20, -0.18)],
-			[Vector3(0.0, -0.18, 0.05), Vector3(0.0, -0.32, 0.24)],
-		]
-		for lp: Array in leaf_pts:
-			var p0: Vector3 = lp[0]
-			var p1: Vector3 = lp[1]
-			var mid_d := (p1 - p0).normalized()
-			var side_ax := mid_d.cross(Vector3.UP)
-			if side_ax.length_squared() < 0.01:
-				side_ax = Vector3.RIGHT
-			side_ax = side_ax.normalized()
-			f.add_curved_fin(8, 3,
-				func(v: float) -> Vector3: return p0.lerp(p1, v),
-				func(v: float) -> Vector3:
-					var w := sin(v * PI) * 0.072 * (1.0 + 0.30 * sin(v * PI * 3.0))
-					return p0.lerp(p1, v) + side_ax * w,
-				func(u: float, v: float) -> Color: return c_main.lerp(Color("4c842e"), clampf(v * 0.65 + u * 0.45, 0.0, 1.0)), 0.004, 1.0, 0.018)
-	e.add_eye_pair(Vector3(0.048, 0.318, -0.095), 0.022, Color("f5e08e"), det)
+		points = [
+			Vector3(-0.525,0.124,0.019),Vector3(-0.478,0.135,0.011),Vector3(-0.409,0.154,0.012),
+			Vector3(-0.364,0.163,0.025),Vector3(-0.327,0.179,0.047),Vector3(-0.277,0.204,0.047),
+			Vector3(-0.225,0.192,0.03),Vector3(-0.201,0.135,0.023),Vector3(-0.199,0.067,0.026),
+			Vector3(-0.172,0.008,0.038),Vector3(-0.106,-0.018,0.059),Vector3(-0.017,0.002,0.079),
+			Vector3(0.062,0.048,0.061),Vector3(0.128,0.064,0.038),Vector3(0.19,0.031,0.028),
+			Vector3(0.221,-0.034,0.023),Vector3(0.258,-0.108,0.022),Vector3(0.326,-0.147,0.018),
+			Vector3(0.421,-0.156,0.013),Vector3(0.51,-0.128,0.008),Vector3(0.556,-0.088,0.002)]
+	var amber := Color("dfa229") if leafy else Color("f7921f")
+	var shade := Color("285845") if leafy else Color("a23518")
+	var light := Color("ffec98")
+	var n := points.size()-1
+	var sample := func(t: float) -> Vector3: return _spine(points,clampf(t/n,0,1))
+	var point := func(t: float,a: float) -> Vector3:
+		var q: Vector3 = sample.call(t)
+		var dir: Vector3 = sample.call(t+0.02)-sample.call(t-0.02)
+		var normal := Vector3(0,dir.x,-dir.y).normalized()
+		var r := q.z*(1+_ss(4.5,7,t)*(0.051*cos(a*6)+0.045*cos(TAU*t*2)))
+		return Vector3(0,q.y,q.x)+r*(normal*cos(a)+Vector3.RIGHT*0.78*sin(a))
+	var rows := n*(8 if det else 4)
+	var cols := 16 if det else 8
+	b.add_grid(rows,cols,func(u: float,v: float) -> Array:
+		var t := u*n
+		var a := TAU*v
+		var col := amber.lerp(shade,_ss(-0.12,1.0,cos(a))*0.87)
+		col = col.lerp(light,_ss(-0.22,-0.96,cos(a))*0.92)
+		col = col.lerp(shade,0.87*_ss(0.82,0,t))
+		return [point.call(t,a),col,Vector2(t,2.0+v)])
+	b.close_rings(0,rows,cols)
+	b.cap_ring(0,cols,Vector3(0,points[0].y,points[0].x),true)
+	b.colors[-1] = Color("30182a")
+	b.cap_ring(rows*(cols+1),cols,Vector3(0,points[-1].y,points[-1].x),false)
+	var eye: Vector3 = point.call(3.85,1.3)
+	e.add_eye_pair(eye,0.017 if leafy else 0.021,Color("ffd765"),det,0.17)
+	# Raised bony coronet and a graduated row of dorsal spines.
+	for i in range(18 if not leafy else 11):
+		var t := 4.28+i*0.33 if i<5 else 6.0+(i-5)*0.62
+		var root: Vector3 = point.call(t,0)
+		var q: Vector3 = sample.call(t)
+		var axis := (root-Vector3(0,q.y,q.x)).normalized()
+		var length := (0.019+0.052*sin(i*PI/5.0)) if i<5 else (0.027-0.00125*(i-5))
+		b.add_smooth_tube(5 if det else 3,6 if det else 4,
+			func(u: float) -> Vector3:
+				return root+axis*(length*u-0.012)+Vector3(0,0.009*u,0.034*u*u),
+			func(u: float) -> float: return (0.018 if i<5 else 0.012)*(1.04-u),
+			func(u: float,_v: float) -> Color: return shade.lerp(light,u))
+	var fan_t := 13.5 if leafy else 8.7
+	f.add_grid(5,16 if det else 8,func(u: float,v: float) -> Array:
+		var t := fan_t+(v-0.5)*1.78
+		var q: Vector3 = sample.call(t)
+		var p: Vector3 = point.call(t,0)
+		var d := (p-Vector3(0,q.y,q.x)).normalized()
+		var h := (0.032+0.059*sin(PI*v))*(1-0.1*absf(sin(PI*v*8)))
+		p += d*(h*u-0.013)+Vector3(0,-0.017,0.03)*u
+		return [p,amber.lerp(light,u),Vector2(u,v)])
+	for sx: float in [-1.0,1.0]:
+		var root: Vector3 = point.call(5.2,sx*1.65)
+		f.add_grid(4,8,func(u: float,v: float) -> Array:
+			var p := root+Vector3(sx*(0.046*u-0.009),-0.067*u*v,u*(0.045+0.023*sin(PI*v)))
+			return [p,shade.lerp(light,u),Vector2(u,v)])
+	if leafy:
+		# Staggered, branching tufts with open gaps around the snout and neck.
+		var tufts := [
+			[4.8,0.08,0.155,-0.034,0.037,-0.021],[5.2,-0.04,0.203,0.116,0.055,0.038],
+			[6.5,0.022,0.055,0.146,0.039,-0.018],[8.0,0.05,-0.088,-0.157,0.043,0.038],
+			[9.7,-0.08,-0.159,-0.061,0.048,-0.029],[10.3,0.04,0.162,0.011,0.052,0.027],
+			[11.0,0.083,-0.21,0.114,0.058,0.041],[11.9,-0.085,0.176,0.088,0.048,-0.033],
+			[12.7,0.03,-0.157,0.026,0.036,0.012],[13.5,0.064,0.127,0.163,0.051,0.013],
+			[15.0,-0.064,-0.178,-0.054,0.045,0.031],[15.8,0.083,0.157,0.148,0.05,-0.035],
+			[17.0,-0.04,-0.102,0.125,0.039,0.042],[18.1,0.042,0.162,0.08,0.039,0.032],
+			[19.1,0.026,-0.053,0.116,0.031,-0.012]]
+		for tuft: Array in tufts:
+			var q: Vector3 = sample.call(tuft[0])
+			var reach := Vector3(tuft[1],tuft[2],tuft[3])
+			var start := Vector3(0,q.y,q.x)+reach.normalized()*q.z*0.53
+			var branch := _frond(b,f,start,reach,tuft[4],tuft[5],det)
+			if tuft[4]>0.047:
+				_frond(b,f,branch,reach.rotated(Vector3.RIGHT,0.74)*0.57,tuft[4]*0.54,-tuft[5]*0.41,det)
 
 
 static func _build_rockfish(b: SurfBuf, f: SurfBuf, e: SurfBuf, det: bool) -> void:
@@ -647,21 +763,13 @@ static func _build_rockfish(b: SurfBuf, f: SurfBuf, e: SurfBuf, det: bool) -> vo
 	var belly := Color("cfc4a2")
 	b.add_fish_body(28 if det else 12, 18 if det else 10, -0.46, 0.33,
 		func(u: float) -> Vector4:
-			var s := sin(pow(clampf(u, 0.0, 1.0), 0.72) * PI)
+			var s := pow(maxf(0.0, sin(pow(u, 0.72) * PI)), 0.81)
 			return Vector4(0.118 * s, 0.195 * s, 0.175 * s, 0.0),
 		func(u: float, v: float, p: Vector3, _ct: float) -> Color:
 			var mot := _ss(0.25, 0.75, sin(u * 20.0 + sin(v * 9.0) * 1.4) * 0.5 + 0.5)
 			return belly.lerp(olive.lerp(bronze, mot), _ss(-0.08, 0.14, p.y)))
-	f.add_curved_fin(16 if det else 7, 5,
-		func(v: float) -> Vector3: return Vector3(0.0, 0.175 * sin(lerpf(0.22, 0.90, v) * PI), lerpf(-0.22, 0.25, v)),
-		func(v: float) -> Vector3:
-			var serrate := 0.032 * absf(sin(v * PI * 7.0)) if v < 0.6 else 0.04
-			return Vector3(0.0, 0.26 + serrate, lerpf(-0.18, 0.31, v)),
-		func(u: float, _v: float) -> Color: return olive.lerp(Color("c9b168"), u * 0.55))
-	f.add_curved_fin(8 if det else 4, 3,
-		func(v: float) -> Vector3: return Vector3(0.0, -0.13, lerpf(0.06, 0.25, v)),
-		func(v: float) -> Vector3: return Vector3(0.0, -0.24, lerpf(0.12, 0.32, v)),
-		func(u: float, _v: float) -> Color: return bronze.lerp(belly, u * 0.4))
+	_median(f, -0.24, 0.23, 0.11, 0.066, olive, Color("cca75c"), det, 9)
+	_median(f, 0.0, 0.24, -0.084, 0.07, bronze, belly, det)
 	_caudal(f, 0.30, 0.50, 0.075, 0.175, 0.02, bronze, olive, det)
 	_pectorals(f, 0.098, -0.04, -0.18, 0.15, 0.09, bronze, belly, det)
 	_pelvics(f, 0.040, -0.14, -0.12, 0.10, 0.08, olive, belly, det)
@@ -674,185 +782,305 @@ static func _build_parrotfish(b: SurfBuf, f: SurfBuf, e: SurfBuf, det: bool) -> 
 	var rose := Color("e66a98")
 	b.add_fish_body(30 if det else 13, 20 if det else 10, -0.45, 0.33,
 		func(u: float) -> Vector4:
-			var s := sin(pow(clampf(u, 0.0, 1.0), 0.72) * PI)
+			var s := pow(maxf(0.0, sin(pow(u, 0.72) * PI)), 0.81)
 			return Vector4(0.118 * s, 0.21 * s, 0.19 * s, 0.0),
 		func(u: float, v: float, p: Vector3, _ct: float) -> Color:
 			if u < 0.12: return Color("68e8de").lerp(turq, _ss(0.08, 0.12, u))
 			if u < 0.28 and p.y < 0.0: return rose.lerp(turq, _ss(0.22, 0.28, u))
 			var sc := 0.5 + 0.5 * sin(u * 32.0 + v * 12.0)
 			return turq.lerp(royal, _ss(-0.08, 0.18, p.y)).lerp(rose, sc * 0.22))
-	f.add_curved_fin(14 if det else 6, 4,
-		func(v: float) -> Vector3: return Vector3(0.0, 0.19 * sin(lerpf(0.24, 0.90, v) * PI), lerpf(-0.22, 0.27, v)),
-		func(v: float) -> Vector3: return Vector3(0.0, 0.27, lerpf(-0.18, 0.34, v)),
-		func(u: float, _v: float) -> Color: return royal.lerp(rose, u * 0.72))
-	f.add_curved_fin(10 if det else 4, 3,
-		func(v: float) -> Vector3: return Vector3(0.0, -0.16 * sin(lerpf(0.32, 0.90, v) * PI), lerpf(0.0, 0.27, v)),
-		func(v: float) -> Vector3: return Vector3(0.0, -0.25, lerpf(0.04, 0.34, v)),
-		func(u: float, _v: float) -> Color: return turq.lerp(rose, u * 0.65))
+	_median(f, -0.24, 0.25, 0.078, 0.088, royal, rose, det)
+	_median(f, 0.016, 0.24, -0.076, 0.09, turq, rose, det)
 	_caudal(f, 0.30, 0.53, 0.08, 0.22, 0.12, turq, rose, det)
 	_pectorals(f, 0.092, -0.05, -0.18, 0.15, 0.08, turq, Color("72e8de"), det)
 	e.add_eye_pair(Vector3(0.068, 0.065, -0.29), 0.028, Color("ffbe78"), det)
 
 
+# Long bodies use stations of (height radius, centre height, z). The
+# ribbon fin samples the same dorsal edge even where the spine bends.
+static func _ribbon_body(b: SurfBuf, stations: Array[Vector3], width: float, back: Color, flank: Color, belly: Color, det: bool) -> void:
+	var rows := (stations.size()-1)*(5 if det else 2)
+	var cols := 16 if det else 8
+	var start := b.verts.size()
+	b.add_grid(rows,cols,func(u: float,v: float) -> Array:
+		var q := _spine(stations,u)
+		var h := cos(v*TAU)
+		var p := Vector3(sin(v*TAU)*q.x*width,q.y+h*q.x,q.z)
+		var col := flank.lerp(back,_ss(-0.08,0.89,h)).lerp(belly,_ss(-0.2,-0.84,h))
+		return [p,col,Vector2(u,v)])
+	b.close_rings(start,rows,cols)
+	b.cap_ring(start,cols,Vector3(0,stations[0].y,stations[0].z),true)
+	b.cap_ring(start+rows*(cols+1),cols,Vector3(0,stations[-1].y,stations[-1].z),false)
+
+
 static func _build_serpent(b: SurfBuf, f: SurfBuf, e: SurfBuf, det: bool, kind: String) -> void:
-	var is_oar := (kind == "oar")
-	var is_moray := (kind == "moray")
-	var c_body := Color("62982a") if is_moray else (Color("c8d8e6") if is_oar else Color("247498"))
-	var c_fin := Color("88c234") if is_moray else (Color("e8342e") if is_oar else Color("68c6e0"))
-	var hw := 0.064 if is_moray else (0.026 if is_oar else 0.022)
-	var hh := 0.084 if is_moray else (0.095 if is_oar else 0.024)
-	var path_fn: Callable = func(u: float) -> Vector3:
-		var sway := sin(u * TAU * 1.15) * (0.045 if is_moray else (0.032 if is_oar else 0.012))
-		return Vector3(sway, 0.0, lerpf(-0.49, 0.50, u))
-	var rad_fn: Callable = func(u: float) -> float:
-		var taper := 1.0 - pow(u, 2.2) * 0.86
-		var head := 1.0 if u > 0.12 else lerpf(0.68 if is_moray else (0.78 if is_oar else 0.55), 1.0, u / 0.12)
-		return maxf(0.008, hw * taper * head)
-	b.add_smooth_tube(36 if det else 18, 12 if det else 8, path_fn, rad_fn,
-		func(u: float, _v: float) -> Color:
-			if kind == "pipe":
-				return c_body.lerp(Color("f2de6d"), _ss(-0.2, 0.2, sin(u * 46.0)))
-			if is_oar:
-				return c_body.lerp(Color("526d85"), 0.35 * maxf(0.0, sin(u * 32.0)))
-			return c_body.lerp(Color("3b641c"), 0.38 * (0.5 + 0.5 * sin(u * 16.0))),
-		Vector2(1.0, hh / hw), true, true)
-	# Continuous undulating dorsal ribbon (4 arching scarlet crown plumes on Oarfish!)
-	f.add_curved_fin(24 if det else 12, 4,
-		func(v: float) -> Vector3:
-			var p := path_fn.call(lerpf(0.10, 0.98, v)) as Vector3
-			return Vector3(p.x, hh * 0.82 * (1.0 - pow(v, 2.0) * 0.82), p.z),
-		func(v: float) -> Vector3:
-			var p := path_fn.call(lerpf(0.10, 0.98, v)) as Vector3
-			return Vector3(p.x, hh * 1.48 * (1.0 - pow(v, 2.2) * 0.78), p.z + 0.02),
-		func(u: float, _v: float) -> Color: return c_fin.lerp(c_fin.lightened(0.28), u * 0.45), 0.0, 1.0, 0.0)
-	if is_oar:
-		for k: int in range(4):
-			var kt := float(k) / 3.0
-			f.add_smooth_tube(8, 5,
-				func(u: float) -> Vector3: return Vector3(0.0, 0.08 + u * (0.28 - kt * 0.04), -0.40 + kt * 0.05 + u * u * 0.20),
-				func(u: float) -> float: return lerpf(0.012, 0.004, u),
-				func(_u: float, _v: float) -> Color: return Color("ee3228"))
-	if is_moray:
-		e.add_eye_pair(Vector3(0.036, 0.028, -0.37), 0.020, Color("f5e058"), det)
-	elif is_oar:
-		e.add_eye_pair(Vector3(0.022, 0.022, -0.40), 0.024, Color("ffdfcc"), det)
+	var stations: Array[Vector3]
+	var back: Color
+	var fin: Color
+	var start: float
+	var finish := 1.0
+	var height: float
+	if kind == "pipe":
+		stations = [
+			Vector3(0.013,0.049,-0.534),Vector3(0.009,0.056,-0.49),Vector3(0.012,0.066,-0.438),
+			Vector3(0.031,0.068,-0.4),Vector3(0.035,0.064,-0.357),Vector3(0.022,0.053,-0.302),
+			Vector3(0.029,0.026,-0.225),Vector3(0.036,0.023,-0.12),Vector3(0.035,0.035,0.018),
+			Vector3(0.029,0.018,0.13),Vector3(0.021,-0.037,0.242),Vector3(0.016,-0.074,0.36),
+			Vector3(0.011,-0.061,0.464)]
+		back = Color("104271")
+		fin = Color("ffbe46")
+		_ribbon_body(b,stations,0.68,back,Color("1788ad"),Color("ffe998"),det)
+		e.add_eye_pair(Vector3(0.019,0.078,-0.391),0.014,Color("ffcc4a"),det)
+		start = 0.50
+		finish = 0.67
+		height = 0.032
+		f.add_grid(6 if det else 3,12 if det else 6,func(u: float,v: float) -> Array:
+			var a := 1.27*(v-0.5)+0.17
+			var p := Vector3(0,-0.061+sin(a)*(0.013+0.072*u),0.455+0.089*u*cos(a))
+			var col := back.lerp(Color("32d7ee"),_ss(0.12,0.62,u)).lerp(fin,_ss(0.71,0.98,u))
+			return [p,col,Vector2(u,v)])
+		_pectorals(f,0.013,0.052,-0.351,0.026,0.043,back,fin,det)
+	elif kind == "moray":
+		stations = [
+			Vector3(0.009,0.089,-0.529),Vector3(0.023,0.092,-0.508),Vector3(0.036,0.091,-0.47),
+			Vector3(0.052,0.084,-0.422),Vector3(0.076,0.062,-0.351),Vector3(0.087,0.042,-0.272),
+			Vector3(0.081,-0.012,-0.16),Vector3(0.075,-0.054,-0.03),Vector3(0.069,-0.042,0.096),
+			Vector3(0.06,0.013,0.221),Vector3(0.043,0.027,0.336),Vector3(0.024,-0.008,0.46),
+			Vector3(0.003,-0.071,0.567)]
+		back = Color("134740")
+		fin = Color("dfdc4a")
+		_ribbon_body(b,stations,0.84,back,Color("6a9b37"),Color("d4db88"),det)
+		var jaw: Array[Vector3] = [
+			Vector3(0.006,0.006,-0.519),Vector3(0.017,0.006,-0.487),
+			Vector3(0.023,0.013,-0.408),Vector3(0.034,0.02,-0.347),Vector3(0.041,0.023,-0.293)]
+		_ribbon_body(b,jaw,1.4,Color("271f26"),Color("88ae45"),Color("d4db88"),det)
+		e.add_eye_pair(Vector3(0.037,0.102,-0.43),0.017,Color("ffdf6f"),det,0.26)
+		for sx: float in [-1.0,1.0]:
+			b.add_smooth_tube(4,6,
+				func(u: float) -> Vector3: return Vector3(sx*(0.014+0.006*u),0.104+0.019*u,-0.501-0.012*u),
+				func(u: float) -> float: return 0.006-0.002*u,
+				func(u: float,_v: float) -> Color: return fin.lerp(back,u*u))
+			if det:
+				for i in 6:
+					var root := Vector3(sx*(0.01+i*0.004),0.079-i*0.005,-0.505+i*0.016)
+					b.add_smooth_tube(3,4,
+						func(u: float) -> Vector3: return root+Vector3(0,-0.027*u,0.006*u*u),
+						func(u: float) -> float: return 0.004*(1.02-u),
+						func(_u: float,_v: float) -> Color: return Color("fff2ce"))
+		start = 0.34
+		height = 0.052
 	else:
-		e.add_eye_pair(Vector3(0.018, 0.012, -0.36), 0.013, Color("e6f8ff"), det)
+		stations = [
+			Vector3(0.013,0.046,-0.556),Vector3(0.021,0.046,-0.526),Vector3(0.046,0.055,-0.499),
+			Vector3(0.066,0.065,-0.451),Vector3(0.065,0.068,-0.381),Vector3(0.063,0.079,-0.286),
+			Vector3(0.059,0.065,-0.166),Vector3(0.051,0.021,-0.034),Vector3(0.042,-0.048,0.104),
+			Vector3(0.037,-0.071,0.224),Vector3(0.029,-0.051,0.34),Vector3(0.018,0.008,0.469),
+			Vector3(0.003,0.032,0.569)]
+		back = Color("a61634")
+		fin = Color("ff6843")
+		_ribbon_body(b,stations,0.42,Color("536994"),Color("b0dce7"),Color("f6e4d9"),det)
+		start = 0.24
+		height = 0.047
+		e.add_eye_pair(Vector3(0.023,0.076,-0.465),0.02,Color("f4c08e"),det)
+		# Red streamers and thin, paddle-tipped pelvic filaments.
+		for i in 6:
+			var k := i/5.0
+			f.add_grid(18 if det else 9,4,func(u: float,v: float) -> Array:
+				var length := 0.355-0.15*k
+				var w := sin(PI*u)*(0.008+0.008*sin(TAU*u+1))+0.003*(1-u)
+				var p := Vector3(0.033*u*sin(i*2.1),0.111+sin(u*PI*0.87)*length*0.43+u*(0.068-0.05*k),-0.46+0.078*k+u*u*length)
+				p.y += u*u*0.024*sin(9.0*u+i*0.88)
+				p += Vector3(0,u,-1+u)*w*(2*v-1)
+				return [p,back.lerp(fin,0.24+0.65*v),Vector2(u,v)])
+		for sx: float in [-1.0,1.0]:
+			f.add_smooth_tube(18 if det else 9,5,
+				func(u: float) -> Vector3:
+					return Vector3(sx*0.07*u,-0.131*u+0.021-0.041*sin(PI*u*1.4),-0.426+0.285*pow(u,1.75)),
+				func(u: float) -> float: return 0.003+0.006*pow(u,7),
+				func(u: float,_v: float) -> Color: return back.lerp(fin,u))
+	f.add_grid(5 if det else 3,40 if det else 20,func(u: float,v: float) -> Array:
+		var q := _spine(stations,lerpf(start,finish,v))
+		var h := height*pow(maxf(0,sin(PI*v)),0.5)*(1.34-0.61*v)
+		var p := Vector3(0,q.y+q.x*0.8+(0.2*q.x+h)*u,q.z+0.56*h*u)
+		p.x += 0.27*h*sin(v*TAU*3.0)*u
+		return [p,back.lerp(fin,u*u),Vector2(u,v)])
 
 
 # =============================================================================
 # Zone 2: Pelagic Blue (蔚蓝远洋, 8)
 # =============================================================================
 static func _build_manta_ray(b: SurfBuf, f: SurfBuf, e: SurfBuf, det: bool) -> void:
-	var top_c := Color("1a2d40")
-	var chev_c := Color("88b4cc")
-	var belly_c := Color("e6eef2")
-	# Unified seamless diamond hydrofoil wingspan (x in [-0.74, +0.74])
-	b.add_fish_body(28 if det else 14, 24 if det else 12, -0.38, 0.26,
-		func(u: float) -> Vector4:
-			var w_env := pow(sin(clampf(u, 0.0, 1.0) * PI), 0.68)
-			var thick := sin(u * PI)
-			return Vector4(0.14 + 0.58 * w_env, 0.072 * thick, 0.058 * thick, 0.0),
-		func(u: float, _v: float, p: Vector3, ct: float) -> Color:
-			if ct < -0.05: return belly_c
-			if u > 0.14 and u < 0.34 and absf(p.x) > 0.06 and absf(p.x) < 0.28:
-				return top_c.lerp(chev_c, 0.45)
-			return top_c)
-	for sx: float in [-1.0, 1.0]:
-		# Swept curved wingtip foils
-		f.add_curved_fin(10 if det else 5, 4,
-			func(v: float) -> Vector3: return Vector3(0.56 * sx, 0.0, lerpf(-0.14, 0.10, v)),
-			func(v: float) -> Vector3: return Vector3(0.84 * sx, 0.025 * (1.0 - v), lerpf(-0.02, 0.28, v)),
-			func(_u: float, _v: float) -> Color: return top_c.lerp(chev_c, 0.25), 0.0, 0.94, 0.015)
-		# Curved cephalic feeding horns flanking mouth (-Z)
-		f.add_smooth_tube(8, 6,
-			func(u: float) -> Vector3: return Vector3((0.12 - u * 0.03) * sx, -0.01 * u, lerpf(-0.32, -0.54, u)),
-			func(u: float) -> float: return lerpf(0.032, 0.014, u),
-			func(_u: float, _v: float) -> Color: return top_c)
-	# Small dorsal fin & slender whip tail
-	f.add_curved_fin(4, 3,
-		func(v: float) -> Vector3: return Vector3(0.0, 0.03, lerpf(0.14, 0.22, v)),
-		func(v: float) -> Vector3: return Vector3(0.0, 0.09, lerpf(0.18, 0.24, v)),
-		func(_u: float, _v: float) -> Color: return top_c)
-	b.add_smooth_tube(14 if det else 6, 6,
-		func(u: float) -> Vector3: return Vector3(0.0, 0.0, lerpf(0.20, 0.68, u)),
-		func(u: float) -> float: return lerpf(0.030, 0.004, u),
-		func(_u: float, _v: float) -> Color: return top_c)
-	e.add_eye_pair(Vector3(0.16, 0.015, -0.33), 0.017, Color("c4e4f2"), det)
+	var top := Color("18364e")
+	var belly := Color("e8f3ed")
+	var blue := Color("507593")
+	var rows := 56 if det else 28
+	var cols := 28 if det else 14
+	# A rounded central disc blends into the narrow tips of both wings.
+	b.add_grid(rows,cols,func(u: float,v: float) -> Array:
+		var t := absf(u*2-1)
+		var front := -0.366+0.556*pow(t,1.82)-0.022*sin(PI*t)
+		var rear := 0.35-0.16*t-0.153*sin(PI*t)+0.015*cos(PI*t*6)*(1-t)
+		var dz := cos(v*TAU)
+		var dy := sin(v*TAU)
+		var y := dy*(0.096*pow(1-t,2.1)+0.023*(1-t))+0.125*t*t-0.044*sin(PI*t)
+		var z := lerpf(front,rear,0.5+0.5*dz)
+		var col := top.lerp(blue,0.23+0.41*t)
+		return [Vector3((u*2-1)*0.84,y,z),col.lerp(belly,_ss(-0.02,-0.24,dy)),Vector2(u,v+2)])
+	b.close_rings(0,rows,cols)
+	b.add_ellipsoid(Vector3(0,-0.011,-0.363),Vector3(0.119,0.026,0.018),6,16,
+		func(_d: Vector3) -> Color: return Color("121727"))
+	for sx: float in [-1.0,1.0]:
+		b.add_ellipsoid(Vector3(0.167*sx,0.006,-0.292),Vector3(0.062,0.061,0.089),10,12,
+			func(d: Vector3) -> Color: return top.lerp(belly,_ss(-0.04,-0.56,d.y)))
+		# Cephalic fins roll inward, leaving a pale feeding channel.
+		f.add_grid(14 if det else 7,10 if det else 5,func(u: float,v: float) -> Array:
+			var a := lerpf(-1.21,1.02+2.14*u,v)
+			var r := 0.07-0.039*u
+			var x := 0.118+0.051*sin(u*PI)-0.037*u+r*cos(a)
+			var y := -0.014+0.011*sin(PI*u)+r*sin(a)-0.052*u*u
+			var z := -0.267-0.265*u+0.054*u*u*pow(2*v-1,2)
+			var col := top.lerp(belly,_ss(0.52,0.97,v))
+			return [Vector3(sx*x,y,z),col,Vector2(u,v)],sx<0)
+		f.add_grid(6,6,func(u: float,v: float) -> Array:
+			var w := sqrt(maxf(0,1-u*u))
+			var p := Vector3(sx*(0.084+0.045*u+(v-0.5)*0.111*w),-0.009,0.163+0.207*u)
+			return [p,top.lerp(blue,v),Vector2(u,v)])
+	f.add_curved_fin(8,4,
+		func(v: float) -> Vector3: return Vector3(0,0,lerpf(0.126,0.29,v)),
+		func(v: float) -> Vector3: return Vector3(0,0.032+0.11*sin(v*PI),lerpf(0.19,0.336,v)),
+		func(_u: float,_v: float) -> Color: return blue)
+	b.add_smooth_tube(24 if det else 12,6,
+		func(u: float) -> Vector3: return Vector3(0.056*sin(PI*u)*u,-0.06*u*u,lerpf(0.21,0.91,u)),
+		func(u: float) -> float: return 0.004+0.021*pow(1-u,3),
+		func(u: float,_v: float) -> Color: return top.lerp(blue,u))
+	e.add_eye_pair(Vector3(0.213,0.032,-0.322),0.022,Color("87c4db"),det,0.58)
 
 
 static func _build_sea_turtle(b: SurfBuf, f: SurfBuf, e: SurfBuf, det: bool) -> void:
-	var shell_d := Color("345638")
-	var shell_l := Color("6e8c44")
-	var plastron := Color("d4c492")
-	var skin := Color("567a4c")
-	# Heart-shaped domed carapace with hexagonal scute shading
-	b.add_ellipsoid(Vector3(0.0, 0.02, 0.04), Vector3(0.25, 0.135, 0.34), 18 if det else 10, 18 if det else 10,
-		func(d: Vector3) -> Color:
-			if d.y < -0.14: return plastron
-			var scute := _ss(-0.2, 0.2, sin(d.x * 18.0) * cos(d.z * 16.0))
-			var rim := _ss(0.84, 0.96, Vector2(d.x, d.z).length())
-			return shell_d.lerp(shell_l, scute * 0.72).lerp(plastron, rim * 0.32))
-	# Sculpted neck + rounded beaked head
-	b.add_smooth_tube(6, 8,
-		func(u: float) -> Vector3: return Vector3(0.0, lerpf(0.0, -0.01, u), lerpf(-0.24, -0.36, u)),
-		func(u: float) -> float: return lerpf(0.072, 0.062, u),
-		func(_u: float, _v: float) -> Color: return skin)
-	b.add_ellipsoid(Vector3(0.0, -0.01, -0.40), Vector3(0.078, 0.066, 0.105), 10, 10, func(_d: Vector3) -> Color: return skin)
-	# Swept curved hydrofoil foreflippers & rear paddles
-	for sx: float in [-1.0, 1.0]:
-		f.add_curved_fin(10 if det else 5, 5,
-			func(v: float) -> Vector3: return Vector3(0.18 * sx, -0.01, lerpf(-0.18, -0.02, v)),
-			func(v: float) -> Vector3:
-				var arc := sin(v * PI * 0.85 + 0.15)
-				return Vector3((0.56 * arc) * sx, -0.05 + 0.02 * v, lerpf(-0.04, 0.22, v)),
-			func(u: float, _v: float) -> Color: return skin.darkened(u * 0.18), 0.012, 0.92, 0.025)
-		b.add_ellipsoid(Vector3(0.15 * sx, -0.03, 0.36), Vector3(0.072, 0.018, 0.135), 7, 7,
-			func(_d: Vector3) -> Color: return skin.darkened(0.18), Vector3(0.0, 0.45 * sx, 0.0))
-	e.add_eye_pair(Vector3(0.062, 0.012, -0.44), 0.019, Color("202620"), det)
+	var edge := Color("deb063")
+	var shell := Color("653c20")
+	var belly := Color("ffe6a1")
+	var skin := Color("3b8267")
+	var dark := Color("154741")
+	# Broad shoulders, low marginal scutes and a taper behind the hips.
+	var profile: Array[Vector3] = [
+		Vector3(0.004,0.16,0),Vector3(0.38,0.147,0),Vector3(0.72,0.10,0),
+		Vector3(0.89,0.042,0),Vector3(1,0.016,0),Vector3(0.97,-0.014,0),
+		Vector3(0.81,-0.06,0),Vector3(0.53,-0.088,0),Vector3(0.004,-0.098,0)]
+	var rows := 24 if det else 16
+	var cols := 48 if det else 24
+	b.add_grid(rows,cols,func(u: float,v: float) -> Array:
+		var q := _spine(profile,u)
+		var a := TAU*v
+		var rim := _ss(0.84,1,q.x)
+		var r := q.x*(1+0.012*cos(24*a)*rim)
+		var z := r*cos(a)
+		var x := r*sin(a)*(1-0.23*z)
+		var p := Vector3(x*0.257,q.y+0.006*cos(24*a)*rim,0.042+0.358*z)
+		var col := shell.lerp(edge,0.84*rim).lerp(belly,_ss(0.51,0.68,u))
+		return [p,col,Vector2(u,v+2)])
+	b.close_rings(0,rows,cols)
+	b.cap_ring(0,cols,Vector3(0,0.16,0.042),true)
+	b.cap_ring(rows*(cols+1),cols,Vector3(0,-0.098,0.042),false)
+	var head: Array[Vector3] = [
+		Vector3(0.008,0.005,-0.555),Vector3(0.037,0.018,-0.534),Vector3(0.068,0.024,-0.487),
+		Vector3(0.074,0.021,-0.432),Vector3(0.058,0.007,-0.382),Vector3(0.053,-0.011,-0.33),
+		Vector3(0.081,-0.024,-0.213)]
+	_ribbon_body(b,head,1.12,dark,skin,belly,det)
+	e.add_eye_pair(Vector3(0.069,0.04,-0.484),0.022,Color("d0a24d"),det,0.44)
+	for sx: float in [-1.0,1.0]:
+		b.add_ellipsoid(Vector3(sx*0.021,0.053,-0.525),Vector3(0.007,0.006,0.005),5,6,
+			func(_d: Vector3) -> Color: return dark)
+		# Closed, twisted cross sections give the leading edge substance from below.
+		for fore in [true,false]:
+			var start := f.verts.size()
+			var segments := 18 if det else 9
+			var sides := 12 if det else 6
+			f.add_grid(segments,sides,func(u: float,v: float) -> Array:
+				var arc := sin(PI*u)
+				var chord := cos(TAU*v)
+				var thick := sin(TAU*v)
+				var w := (0.079+0.024*arc-0.045*u)*sqrt(maxf(0,1-u*u))
+				var p := Vector3(0.10+0.434*u+0.054*arc,-0.022-0.066*u+0.052*arc,-0.177+0.26*u*u-0.081*arc)
+				p += w*Vector3(-0.57*chord*u,0.39*thick+(0.12-0.41*u)*chord,chord)
+				if not fore:
+					w = (0.046+0.057*arc)*sqrt(maxf(0,1-u*u))
+					p = Vector3(0.083+0.124*u,-0.026-0.061*u,0.196+0.244*u)
+					p += w*Vector3(chord,0.29*thick+0.15*chord,-0.35*chord)
+				p.x *= sx
+				var col := skin.lerp(dark,0.76*u).lerp(belly,_ss(0,-0.67,thick))
+				col = col.lerp(edge,_ss(0.82,1,absf(chord))*0.95)
+				return [p,col,Vector2(u,v)],(sx>0)==fore)
+			f.close_rings(start,segments,sides)
 
 
 static func _build_shark(b: SurfBuf, f: SurfBuf, e: SurfBuf, det: bool, kind: String) -> void:
 	var is_ghost := (kind == "ghost")
 	var is_blacktip := (kind == "blacktip")
-	var back_c := Color("627d92") if not is_ghost else Color("7ba6bd")
-	var belly_c := Color("e6edf2") if not is_ghost else Color("cbe4f0")
-	var tip_c := Color("10151b") if is_blacktip else (Color("48e6f5") if is_ghost else back_c.darkened(0.22))
-	b.add_fish_body(32 if det else 14, 20 if det else 10, -0.49, 0.40,
+	var hammer := kind == "hammerhead"
+	var back_c := Color("3f6174") if not is_ghost else Color("5598b4")
+	var belly_c := Color("e2eeee") if not is_ghost else Color("bde7f0")
+	var tip_c := Color("10151b") if is_blacktip else (Color("48e6f5") if is_ghost else Color("436080"))
+	var start_z := -0.452 if hammer else -0.498
+	b.add_fish_body(34 if det else 16,20 if det else 10,start_z,0.372,
 		func(u: float) -> Vector4:
-			var s := sin(pow(clampf(u, 0.0, 1.0), 0.62) * PI)
-			return Vector4(0.118 * s, 0.112 * s, 0.095 * s, 0.0),
-		func(u: float, _v: float, p: Vector3, _ct: float) -> Color:
-			if is_ghost and p.y > 0.035 and sin(u * 26.0) > 0.38:
-				return Color("4ee6f5")
-			return belly_c.lerp(back_c, _ss(-0.04, 0.09, p.y)))
-	if kind == "hammerhead":
-		# Wide sculpted swept-back T-head cephalofoil
-		b.add_ellipsoid(Vector3(0.0, 0.0, -0.42), Vector3(0.30, 0.034, 0.072), 12, 16, func(_d: Vector3) -> Color: return back_c)
-		e.add_eye_pair(Vector3(0.285, 0.0, -0.42), 0.024, Color("d8eef5"), det)
+			var s := sin(pow(u,0.64)*PI)
+			var head := _ss(0.23,0,u)
+			var y := 0.012*head + 0.018*_ss(0.82,1,u)
+			return Vector4(0.105*s+head*(0.053 if hammer else 0.017),0.096*s,0.091*s,y),
+		func(u: float,_v: float,p: Vector3,_ct: float) -> Color:
+			var line := p.y + 0.022 - 0.01*sin(u*TAU+0.4)
+			var col := belly_c.lerp(back_c,_ss(-0.018,0.027,line))
+			return col.lerp(Color("213c58"),0.48*_ss(0.01,0.103,p.y)))
+	if hammer:
+		# The centre of the cephalofoil sweeps into the torso. A narrow
+		# waist expands again at the eyes instead of ending in flat caps.
+		var start := b.verts.size()
+		var rows := 40 if det else 20
+		var cols := 16 if det else 8
+		b.add_grid(rows,cols,func(u: float,v: float) -> Array:
+			var t := absf(u*2-1)
+			var h := sin(v*TAU)
+			var front := -0.498+0.085*t*t+0.018*exp(-t*t*135)+0.005*cos(t*PI*4)
+			var rear := -0.33-0.055*sin(PI*t)+0.018*t
+			var round_tip := sqrt(maxf(0,1-_ss(0.89,1,t)))
+			var z := (front+rear)*0.5 + 0.5*(rear-front)*cos(v*TAU)*round_tip
+			var y := 0.009+round_tip*h*(0.027+0.018*_ss(0.47,0,t)+0.006*t*t)
+			var col := belly_c.lerp(back_c,_ss(-0.8,0.4,h))
+			return [Vector3((2*u-1)*0.291,y,z),col,Vector2(u,v)])
+		b.close_rings(start,rows,cols)
+		e.torso = null
+		e.add_eye_pair(Vector3(0.279,0.01,-0.389),0.018,Color("ffdd93"),det,0.43)
 	else:
-		e.add_eye_pair(Vector3(0.068, 0.018, -0.35), 0.020 if not is_ghost else 0.030, Color("d2ebf5") if not is_ghost else Color("a8f4ff"), det)
-	# Swept iconic sickle 1st dorsal + tiny 2nd dorsal + anal + pectorals
-	f.add_curved_fin(10 if det else 5, 5,
-		func(v: float) -> Vector3: return Vector3(0.0, 0.095, lerpf(-0.14, 0.08, v)),
-		func(v: float) -> Vector3: return Vector3(0.0, lerpf(0.34, 0.12, v), lerpf(0.04, 0.18, v)),
-		func(u: float, _v: float) -> Color: return back_c.lerp(tip_c, _ss(0.55, 0.90, u)))
-	f.add_curved_fin(4, 3,
-		func(v: float) -> Vector3: return Vector3(0.0, 0.045, lerpf(0.22, 0.30, v)),
-		func(v: float) -> Vector3: return Vector3(0.0, 0.11, lerpf(0.27, 0.33, v)),
-		func(u: float, _v: float) -> Color: return back_c.lerp(tip_c, _ss(0.5, 0.9, u)))
-	for sx: float in [-1.0, 1.0]:
-		f.add_curved_fin(8 if det else 4, 4,
-			func(v: float) -> Vector3: return Vector3(0.075 * sx, -0.04, lerpf(-0.22, -0.04, v)),
-			func(v: float) -> Vector3: return Vector3(0.32 * sx, -0.10, lerpf(0.03, 0.14, v)),
-			func(u: float, _v: float) -> Color: return back_c.lerp(tip_c, _ss(0.58, 0.94, u)), 0.0, 0.90, 0.015)
-	# True crescent heterocercal shark tail
-	f.add_curved_fin(14 if det else 6, 5,
-		func(v: float) -> Vector3: return Vector3(0.0, lerpf(-0.035, 0.035, v), 0.36),
-		func(v: float) -> Vector3:
-			var t := v * 2.0 - 1.0
-			return Vector3(0.0, lerpf(-0.15, 0.28, v), 0.60 - (1.0 - absf(t)) * 0.14),
-		func(u: float, _v: float) -> Color: return back_c.lerp(tip_c, _ss(0.55, 0.94, u)), 0.002, 1.0, 0.012)
+		e.add_eye_pair(Vector3(0,0.017,-0.397),0.015 if not is_ghost else 0.024,Color("d6ebde"),det,0.16)
+	var leading := 0.025 if is_ghost else -0.152
+	f.add_grid(12 if det else 6,6 if det else 3,func(u: float,v: float) -> Array:
+		var chord := 0.192*pow(1.0-u,1.48)+0.004
+		var y := 0.046+(0.098 if is_ghost else (0.215 if hammer else 0.165))*u
+		var z := leading+0.162*u-0.024*sin(PI*u)+chord*v
+		return [Vector3(0,y,z),back_c.lerp(tip_c,_ss(0.68,0.87,u)),Vector2(u,v)])
+	for sx: float in [-1.0,1.0]:
+		f.add_grid(10 if det else 5,6 if det else 3,func(u: float,v: float) -> Array:
+			var z := -0.226+0.267*u-0.038*sin(PI*u)+v*(0.16*pow(1-u,1.74)+0.004)
+			var p := Vector3((0.05+0.21*u)*sx,-0.028-0.073*u+0.024*sin(PI*v)*sin(PI*u),z)
+			return [p,back_c.lerp(tip_c,_ss(0.68,0.87,u)),Vector2(u,v)],sx<0)
+		# A second pair of small paired fins behind the pectorals.
+		f.add_grid(4,3,func(u: float,v: float) -> Array:
+			var p := Vector3(sx*(0.019+0.06*u),-0.028-0.059*u,0.061+0.107*u+v*(0.081-0.054*u))
+			return [p,back_c.lerp(belly_c,v*0.49),Vector2(u,v)])
+	# The upper caudal lobe extends past the lower lobe, with a small
+	# notch near the tip. All blades start inside the tail stock.
+	for sy: float in [-1.0,1.0]:
+		f.add_grid(6,4,func(u: float,v: float) -> Array:
+			var p := Vector3(0,sy*(0.023+0.062*u),0.183+0.067*u+v*(0.08-0.063*u))
+			return [p,back_c.lerp(tip_c,u),Vector2(u,v)])
+		f.add_grid(16 if det else 8,6 if det else 3,func(u: float,v: float) -> Array:
+			var length := (0.234 if sy>0 else 0.126)*(0.66 if is_ghost else 1.0)
+			var front := 0.312+(0.228 if sy>0 else 0.144)*u
+			var chord := (0.112-0.058*sin(PI*u))*pow(1-u,0.49)
+			if sy>0: chord += 0.029*exp(-pow((u-0.79)*12,2))
+			var p := Vector3(0,0.011+sy*(u*length-0.005),front+chord*v)
+			return [p,back_c.lerp(tip_c,_ss(0.52,0.77,u)),Vector2(u,v)],sy<0)
 
 
 static func _build_sailfish(b: SurfBuf, f: SurfBuf, e: SurfBuf, det: bool) -> void:
@@ -874,8 +1102,7 @@ static func _build_sailfish(b: SurfBuf, f: SurfBuf, e: SurfBuf, det: bool) -> vo
 		func(v: float) -> Vector3:
 			var sc := 0.025 * absf(sin(v * PI * 9.0))
 			return Vector3(0.0, 0.14 + 0.34 * sin(v * PI * 0.92 + 0.15) + sc, lerpf(-0.22, 0.33, v)),
-		func(u: float, v: float) -> Color:
-			return Color("102246") if (sin(u * 26.0) * sin(v * 34.0) > 0.52) else sail_c)
+		func(u: float, _v: float) -> Color: return indigo.lerp(sail_c, u))
 	_caudal(f, 0.36, 0.59, 0.04, 0.27, 0.19, indigo, silver, det)
 	_pectorals(f, 0.06, -0.04, -0.22, 0.16, 0.06, indigo, silver, det)
 	_pelvics(f, 0.015, -0.10, -0.22, 0.19, 0.18, indigo, sail_c, det)
@@ -890,167 +1117,344 @@ static func _build_pelagic_torpedo(b: SurfBuf, f: SurfBuf, e: SurfBuf, det: bool
 	b.add_fish_body(32 if det else 14, 20 if det else 10, -0.46, 0.36,
 		func(u: float) -> Vector4:
 			if is_mahi and u < 0.20:
-				var mt := u / 0.20
-				return Vector4(0.080 * pow(mt, 0.45), 0.162 * pow(mt, 0.32), 0.135 * pow(mt, 0.42), 0.01 * (1.0 - mt))
-			var s := sin(pow(clampf(u, 0.0, 1.0), 0.65) * PI)
-			return Vector4((0.088 if is_mahi else 0.148) * s, 0.168 * s, 0.155 * s, 0.0),
-		func(u: float, _v: float, p: Vector3, _ct: float) -> Color:
-			var base := mid_c.lerp(top_c, _ss(-0.08, 0.14, p.y))
-			if is_mahi and sin(u * 30.0) * sin(p.y * 42.0) > 0.58:
-				return Color("24d4ff")
-			return base)
-	f.add_curved_fin(16 if det else 7, 4,
-		func(v: float) -> Vector3: return Vector3(0.0, 0.145 * sin(lerpf(0.20, 0.88, v) * PI), lerpf(-0.26 if is_mahi else -0.05, 0.27, v)),
-		func(v: float) -> Vector3: return Vector3(0.0, (0.26 if is_mahi else 0.25) - 0.05 * v, lerpf(-0.22 if is_mahi else 0.0, 0.31, v)),
-		func(_u: float, _v: float) -> Color: return fin_c)
-	if not is_mahi:
-		# Iconic golden tuna finlets along caudal peduncle!
-		for k: int in range(5):
-			var kz := lerpf(0.16, 0.31, float(k) / 4.0)
+				var h := _ss(0,0.17,u)
+				return Vector4(0.079*pow(u/0.20,0.5),0.021+0.164*pow(h,0.32),0.092*sqrt(u/0.2),-0.022)
+			var s := sin(pow(u,0.65)*PI)
+			if is_mahi:
+				var h := _ss(0.19,0.55,u)
+				return Vector4(0.088*s,(0.207-0.059*h)*s,0.104*s,-0.022*(1-h))
+			return Vector4(0.118*s,0.14*s,0.128*s,0.0),
+		func(_u: float, _v: float, p: Vector3, _ct: float) -> Color:
+			return mid_c.lerp(top_c, _ss(-0.024, 0.14, p.y)))
+	if is_mahi:
+		f.add_grid(6 if det else 3,28 if det else 14,func(u: float,v: float) -> Array:
+			var z := lerpf(-0.394,0.312,v)
+			var q := b.section_at(z)
+			var h := q.w+q.y*0.82+u*(0.18*q.y+0.107*(1.0-v))
+			return [Vector3(0,h,z+0.057*u),top_c.lerp(fin_c,u),Vector2(u,v)])
+		_median(f, 0.01, 0.25, -0.04, 0.09, mid_c, top_c, det)
+	else:
+		for i in 3:
+			var z := -0.23 if i==0 else 0.007
+			var sy := -1.0 if i==2 else 1.0
+			f.add_grid(8 if det else 4,4,func(u: float,v: float) -> Array:
+				var height := 0.072+(0.162 if i==0 else 0.122)*u
+				var sweep := (0.185 if i==0 else 0.112)*(u+pow(1-u,1.8)*v)
+				var col := top_c.lerp(mid_c if i==0 else fin_c,u)
+				return [Vector3(0,sy*height,z+sweep),col,Vector2(u,v)])
+		for k in 6:
+			var kz := lerpf(0.125, 0.30, float(k) / 5.0)
 			for sy: float in [-1.0, 1.0]:
-				f.add_curved_fin(2, 2,
-					func(v: float) -> Vector3: return Vector3(0.0, 0.068 * sy, kz + v * 0.022),
-					func(v: float) -> Vector3: return Vector3(0.0, 0.108 * sy, kz + 0.015 + v * 0.016),
-					func(_u: float, _v: float) -> Color: return fin_c)
+				var q := b.section_at(kz)
+				var y := q.y if sy > 0 else -q.z
+				f.add_curved_fin(3, 2,
+					func(v: float) -> Vector3: return Vector3(0.0, y, kz + v * 0.02),
+					func(v: float) -> Vector3: return Vector3(0.0, y + sy * (0.027 - v*0.01), kz + 0.029 - v*0.004),
+					func(_u: float, _v: float) -> Color: return fin_c, 0.0, 1.0, 0.0)
 	_caudal(f, 0.34, 0.57, 0.045, 0.25, 0.18, fin_c, top_c, det)
-	_pectorals(f, 0.098, -0.04, -0.20, 0.16, 0.06, top_c, mid_c, det)
+	for sx: float in [-1.0,1.0]:
+		f.add_grid(8 if det else 4,4,func(u: float,v: float) -> Array:
+			var z := -0.232+u*0.215+v*0.084*(1-u)
+			var p := Vector3(sx*(0.055+0.145*u),0.008-0.091*u-0.06*v*(1-u),z)
+			return [p,top_c.lerp(fin_c,pow(v,4)*0.69),Vector2(u,v)])
 	e.add_eye_pair(Vector3(0.062 if is_mahi else 0.088, 0.048, -0.32), 0.026, Color("ffe8a0"), det)
 
 
 static func _build_sunfish(b: SurfBuf, f: SurfBuf, e: SurfBuf, det: bool) -> void:
-	var slate := Color("738ea2")
-	var pale := Color("d6e2ea")
-	b.add_fish_body(24 if det else 12, 20 if det else 12, -0.34, 0.28,
-		func(u: float) -> Vector4:
-			var s := sin(clampf(u, 0.0, 1.0) * PI)
-			return Vector4(0.098 * s, 0.31 * pow(s, 0.65), 0.30 * pow(s, 0.65), 0.0),
-		func(_u: float, _v: float, p: Vector3, _ct: float) -> Color:
-			return pale.lerp(slate, _ss(-0.12, 0.24, p.y)))
-	f.add_curved_fin(8 if det else 4, 5,
-		func(v: float) -> Vector3: return Vector3(0.0, 0.23, lerpf(0.04, 0.23, v)),
-		func(v: float) -> Vector3: return Vector3(0.0, 0.58 * sin(v * PI * 0.72 + 0.22), lerpf(0.14, 0.24, v)),
-		func(_u: float, _v: float) -> Color: return slate.darkened(0.14))
-	f.add_curved_fin(8 if det else 4, 5,
-		func(v: float) -> Vector3: return Vector3(0.0, -0.22, lerpf(0.04, 0.23, v)),
-		func(v: float) -> Vector3: return Vector3(0.0, -0.56 * sin(v * PI * 0.72 + 0.22), lerpf(0.14, 0.24, v)),
-		func(_u: float, _v: float) -> Color: return slate.darkened(0.14))
-	f.add_curved_fin(12 if det else 5, 3,
-		func(v: float) -> Vector3: return Vector3(0.0, lerpf(-0.22, 0.22, v), 0.23),
-		func(v: float) -> Vector3: return Vector3(0.0, lerpf(-0.22, 0.22, v), 0.35 + 0.03 * sin(v * PI * 5.0)),
-		func(_u: float, _v: float) -> Color: return slate.lerp(pale, 0.35))
-	_pectorals(f, 0.075, -0.02, -0.08, 0.12, 0.08, slate, pale, det)
-	e.add_eye_pair(Vector3(0.072, 0.08, -0.22), 0.026, Color("dceef5"), det)
+	var slate := Color("385772")
+	var blue := Color("829eb2")
+	var pale := Color("e4e3cc")
+	# A steep forehead, full cheek, and deep, abruptly truncated tail stock.
+	var stations: Array[Vector3] = [
+		Vector3(0.024,-0.028,-0.439),Vector3(0.044,-0.024,-0.403),Vector3(0.111,0.002,-0.375),
+		Vector3(0.185,0.019,-0.337),Vector3(0.251,0.012,-0.255),Vector3(0.298,0.006,-0.111),
+		Vector3(0.306,0.013,0.057),Vector3(0.281,0.016,0.189),Vector3(0.219,0.009,0.29),
+		Vector3(0.189,0.008,0.324)]
+	_ribbon_body(b,stations,0.36,slate,blue,pale,det)
+	e.add_eye_pair(Vector3(0.078,0.069,-0.283),0.029,Color("c0d7e0"),det,0.24)
+	for sy: float in [-1.0,1.0]:
+		f.add_grid(14 if det else 7,8 if det else 4,func(u: float,v: float) -> Array:
+			var chord := (0.215-0.11*u)*sqrt(maxf(0,1-u*u))
+			var z := 0.022+0.197*pow(u,1.28)+(v-0.21)*chord
+			var y := sy*(0.199+u*(0.411 if sy>0 else 0.372)+0.021*sin(PI*v)*u)
+			var col := blue.lerp(slate,_ss(0.08,0.67,u))
+			return [Vector3(0.021*sin(PI*u),y,z),col.lerp(pale,0.6*pow(v,7)),Vector2(u,v)])
+		f.add_grid(6 if det else 3,10 if det else 5,func(u: float,v: float) -> Array:
+			var a := (v-0.5)*1.62
+			var p := Vector3(sy*(0.081+0.102*u),0.006+0.112*u*sin(a),-0.109+0.126*u*cos(a))
+			return [p,slate.lerp(blue,u*u),Vector2(u,v)])
+	f.add_grid(6 if det else 3,32 if det else 16,func(u: float,v: float) -> Array:
+		var t := 2*v-1
+		var z := 0.265+u*(0.193-0.113*t*t+0.014*cos(8*PI*t))
+		var col := slate.lerp(blue,_ss(0.31,0.74,u)).lerp(pale,_ss(0.73,1,u))
+		return [Vector3(0,0.012+0.205*t,z),col,Vector2(u,v)])
 
 
 # =============================================================================
 # Zone 3: Abyssal Deep (幽蓝深海, 8)
 # =============================================================================
+# A single irregular rim defines the mouth, cheek, gums and tooth roots.
+static func _jaw(a: float) -> Vector3:
+	var h := cos(a)
+	return Vector3(0.167*sin(a),-0.046+h*(0.145 if h>0 else 0.096),
+		-0.132-0.226*pow(absf(h),1.3)+0.054*h)
+
+
 static func _build_anglerfish(b: SurfBuf, f: SurfBuf, e: SurfBuf, det: bool) -> void:
-	var dark := Color("332342")
-	var belly := Color("4c3258")
-	var lure_c := Color("62f8ff")
-	b.add_ellipsoid(Vector3(0.0, 0.0, 0.02), Vector3(0.20, 0.19, 0.26), 18 if det else 10, 18 if det else 10,
-		func(d: Vector3) -> Color: return belly.lerp(dark, clampf(d.y * 0.6 + 0.4, 0.0, 1.0)))
-	# Lower protruding gaping jaw
-	b.add_ellipsoid(Vector3(0.0, -0.075, -0.17), Vector3(0.14, 0.065, 0.11), 10, 10, func(_d: Vector3) -> Color: return belly)
-	b.add_smooth_tube(12, 6,
-		func(u: float) -> Vector3: return Vector3(0.0, 0.15 + sin(u * PI * 0.85) * 0.22, lerpf(-0.10, -0.45, u)),
-		func(u: float) -> float: return lerpf(0.015, 0.005, u),
-		func(_u: float, _v: float) -> Color: return dark)
-	e.add_ellipsoid(Vector3(0.0, 0.25, -0.47), Vector3(0.048, 0.048, 0.048), 10, 10, func(_d: Vector3) -> Color: return lure_c)
-	for i: int in range(6):
-		var tx := lerpf(-0.10, 0.10, float(i) / 5.0)
-		e.add_smooth_tube(4, 5,
-			func(u: float) -> Vector3: return Vector3(tx, -0.055 + u * 0.065, -0.24 - u * 0.02),
-			func(u: float) -> float: return lerpf(0.012, 0.002, u),
-			func(_u: float, _v: float) -> Color: return Color("f4f2ea"))
-	_caudal(f, 0.24, 0.50, 0.07, 0.185, -0.03, dark, Color("72548a"), det)
-	_pectorals(f, 0.17, -0.02, -0.04, 0.13, 0.08, dark, Color("6c4e82"), det)
-	e.add_eye_pair(Vector3(0.115, 0.085, -0.18), 0.028, Color("d4f8ff"), det)
+	var plum := Color("391d43")
+	var deep := Color("171530")
+	var teal := Color("44748e")
+	var orchid := Color("aa5970")
+	var gum := Color("853952")
+	var ring := 40 if det else 20
+	var rows := 24 if det else 12
+	b.add_grid(rows,ring,func(u: float,v: float) -> Array:
+		var a := TAU*v
+		var h := cos(a)
+		var x := sin(a)
+		var lip := _jaw(a)
+		var points: Array[Vector3] = [
+			lip,lip+Vector3(0.026*x,0.056*h,0.043),
+			Vector3(x*0.215,0.217*h-0.016,-0.043+0.031*h),
+			Vector3(x*0.205,0.208*h-0.018,0.074),
+			Vector3(x*0.141,0.142*h-0.022,0.207),
+			Vector3(x*0.048,0.054*h+0.001,0.331),
+			Vector3(x*0.024,0.039*h+0.012,0.382)]
+		var col := deep.lerp(plum,0.27+0.65*pow(h,2))
+		col = col.lerp(teal,_ss(0.27,1,h)*0.69).lerp(orchid,_ss(-0.32,-1,h)*0.84)
+		return [_spine(points,u),gum.lerp(col,_ss(0,0.13,u)),Vector2(u,2+v)])
+	b.close_rings(0,rows,ring)
+	b.cap_ring(rows*(ring+1),ring,Vector3(0,0.012,0.382),false)
+	b.add_grid(6,ring,func(u: float,v: float) -> Array:
+		var p := _jaw(v*TAU).lerp(Vector3(0,-0.048,0.047),u)
+		var c := Color("5f1b35").lerp(Color("0e0715"),_ss(0.0,0.56,u))
+		return [p,c,Vector2(u,v)],true)
+	b.add_smooth_tube(ring,8 if det else 5,
+		func(u: float) -> Vector3: return _jaw(TAU*u),
+		func(u: float) -> float: return 0.018-0.005*cos(u*TAU),
+		func(_u: float,v: float) -> Color: return gum.lerp(orchid,0.46+0.41*sin(TAU*v)))
+	for side: float in [-1.0,1.0]:
+		for i in range(-5,6):
+			var a := i*0.235 + (0.0 if side>0 else PI+0.095)
+			var root := _jaw(a)
+			var length := (0.104-0.009*absf(i))*(1.0 if i%2==0 else 0.6)
+			b.add_smooth_tube(5 if det else 3,6 if det else 4,
+				func(u: float) -> Vector3:
+					return root+Vector3(-0.024*u*u*sin(a),-side*u*length,0.052*u*u-0.029*u),
+				func(u: float) -> float: return 0.011*pow(1.0-u,1.35)+0.0006,
+				func(u: float,_v: float) -> Color: return Color("d19a85").lerp(Color("fff6d7"),_ss(0,0.42,u)))
+		# Raised orbital ridges join the brow to the cheek.
+		b.add_smooth_tube(10 if det else 6,8 if det else 5,
+			func(u: float) -> Vector3: return Vector3(side*(0.105+0.057*sin(PI*u)),0.085+0.067*sin(PI*u)+0.014*u,-0.227+0.2*u),
+			func(u: float) -> float: return 0.038+0.025*sin(PI*u),
+			func(u: float,v: float) -> Color: return plum.lerp(teal,0.42+0.37*sin(TAU*v)+0.18*u))
+		f.add_grid(8 if det else 4,12 if det else 6,func(u: float,v: float) -> Array:
+			var a := v*1.88-0.73
+			var l := u*(0.146+0.022*sin(PI*v)+0.012*cos(TAU*v*6))
+			var p := Vector3(side*(0.18+0.123*u),-0.045-sin(a)*l,0.013+l*cos(a))
+			return [p,plum.lerp(teal,u).lerp(orchid,_ss(0.74,1,u)),Vector2(u,v)])
+		for i in 3:
+			var size := 0.013-0.002*i
+			b.add_ellipsoid(Vector3(side*(0.207-i*0.012),0.049+0.019*i,-0.024+i*0.052),
+				Vector3.ONE*size,6,8,func(_d: Vector3) -> Color: return Color(Color("63d9cd"),0.54))
+	e.add_eye_pair(Vector3(0.181,0.106,-0.145),0.044,Color("ffbc54"),det,0.67)
+	var stalk: Array[Vector3] = [
+		Vector3(0,0.157,-0.1),Vector3(0,0.308,-0.153),Vector3(0,0.396,-0.295),
+		Vector3(0,0.366,-0.445),Vector3(0,0.236,-0.486)]
+	b.add_smooth_tube(24 if det else 12,8 if det else 5,
+		func(u: float) -> Vector3: return _spine(stalk,u),
+		func(u: float) -> float: return 0.006+0.019*pow(1-u,4)+0.011*pow(u,9),
+		func(u: float,_v: float) -> Color: return plum.lerp(teal,u).lerp(Color("62ddcf"),_ss(0.74,1,u)))
+	b.add_ellipsoid(stalk[-1],Vector3(0.044,0.054,0.044),12 if det else 7,12 if det else 8,
+		func(d: Vector3) -> Color: return Color(Color("51ebed").lerp(Color("fffbb4"),_ss(0.42,-1,d.y)),0.26))
+	f.add_grid(6 if det else 3,20 if det else 10,func(u: float,v: float) -> Array:
+		var a := (v-0.5)*1.85
+		var length := (0.21+0.014*cos(v*TAU*5))*u
+		var p := Vector3(0,0.012+sin(a)*(0.039+length),0.338+length*cos(a))
+		return [p,plum.lerp(teal,u*u).lerp(orchid,_ss(0.78,1,u)),Vector2(u,v)])
+	for side: float in [-1.0,1.0]:
+		f.add_grid(5,12,func(u: float,v: float) -> Array:
+			var h := 0.136-0.116*v+u*(0.04+0.062*sin(PI*v)+0.012*cos(v*TAU*6))
+			return [Vector3(0,side*h,0.148+0.19*v+0.052*u),plum.lerp(teal,u*u),Vector2(u,v)])
 
 
+# The mantle flows into the web. Each arm follows a fold of the same
+# surface until the scalloped hem, then curves freely in three dimensions.
 static func _build_cephalopod(b: SurfBuf, f: SurfBuf, e: SurfBuf, det: bool, kind: String) -> void:
-	var is_dumbo := (kind == "dumbo")
-	var mantle_c := Color("f0a096") if is_dumbo else Color("861632")
-	var web_c := Color("f6bfb0") if is_dumbo else Color("540c22")
-	b.add_ellipsoid(Vector3(0.0, 0.11, 0.0), Vector3(0.185, 0.21, 0.185), 18 if det else 10, 18 if det else 10,
-		func(d: Vector3) -> Color: return mantle_c.lerp(web_c, clampf(-d.y * 0.65, 0.0, 1.0)))
-	# Broad rounded ear-like flapping fins
-	for sx: float in [-1.0, 1.0]:
-		f.add_curved_fin(10 if det else 5, 5,
-			func(v: float) -> Vector3: return Vector3(0.14 * sx, lerpf(0.09, 0.22, v), 0.0),
-			func(v: float) -> Vector3:
-				var arc := sin(v * PI)
-				return Vector3((0.28 + 0.15 * arc) * sx, lerpf(0.07, 0.28, v), 0.02 * arc),
-			func(u: float, _v: float) -> Color: return mantle_c.lerp(web_c, u * 0.45), 0.008, 0.96, 0.015)
-	# Webbed umbrella skirt uniting all 8 curved arms!
-	var arms := 8
-	b.add_grid(10 if det else 5, 24 if det else 12,
-		func(u: float, v: float) -> Array:
-			var ang := v * TAU
-			var scallop := 1.0 - 0.12 * absf(sin(ang * 4.0))
-			var r := lerpf(0.10, (0.29 if not is_dumbo else 0.23) * scallop, pow(u, 0.85))
-			var y := lerpf(0.02, -0.22 * scallop, u)
-			var col := web_c.lerp(Color("4cf2ff"), (1.0 - _ss(0.65, 1.0, u)) * 0.0)
-			return [Vector3(cos(ang) * r, y, sin(ang) * r), col, Vector2(u, v)])
-	for i: int in range(arms):
-		var ang := TAU * float(i) / float(arms)
-		b.add_smooth_tube(10 if det else 5, 6,
+	var dumbo := kind == "dumbo"
+	var crown := Color("ff945b") if dumbo else Color("491432")
+	var cheek := Color("f87669") if dumbo else Color("c82c3b")
+	var pearl := Color("ffdeb1") if dumbo else Color("ff7247")
+	var web := Color("ba465a") if dumbo else Color("1b102c")
+	var iris := Color("b46046") if dumbo else Color("27cfdf")
+	# Radius, elevation, backward lean.
+	var profile: Array[Vector3] = [
+		Vector3(0.003,0.297,0.060), Vector3(0.083,0.275,0.05), Vector3(0.144,0.208,0.027),
+		Vector3(0.179,0.108,0), Vector3(0.185,0.05,-0.004), Vector3(0.161,-0.009,0),
+		Vector3(0.159,-0.045,0)]
+	if not dumbo:
+		profile = [
+			Vector3(0.003,0.39,0.086), Vector3(0.074,0.347,0.065), Vector3(0.129,0.228,0.034),
+			Vector3(0.15,0.13,0.01), Vector3(0.164,0.063,-0.003), Vector3(0.153,0.002,0),
+			Vector3(0.148,-0.045,0)]
+	var rows := 18 if det else 9
+	var cols := 48 if det else 24
+	var start := b.verts.size()
+	b.add_grid(rows,cols,func(u: float,v: float) -> Array:
+		var q := _spine(profile,u)
+		var a := TAU*v
+		var r := q.x * (1.0 + 0.04*cos(8*a)*_ss(0.78,1,u))
+		var p := Vector3(r*sin(a),q.y,q.z-r*cos(a))
+		var col := crown.lerp(cheek,_ss(0.18,0.66,u))
+		col = col.lerp(pearl,0.68*_ss(0.65,1,u))
+		return [p,col,Vector2(u,2.0+v)])
+	b.close_rings(start,rows,cols)
+	b.cap_ring(start,cols,Vector3(0,profile[0].y,profile[0].z),true)
+	var arm := func(u: float,a: float) -> Vector3:
+		var curl := _ss(0.62,1,u)
+		var lift := cos(3*a+0.5)
+		var r := profile[-1].x * (1.0+0.04*cos(8*a))
+		r += (0.11 if dumbo else 0.142) * (0.2*u + 0.8*_ss(0.08,0.83,u))
+		r += (0.022+lift*0.056)*curl + 0.014*sin(u*PI)*cos(8*a)
+		var y := -0.045 - (0.192 if dumbo else 0.314)*u
+		y += curl*(0.064 - 0.06*lift) + 0.02*u*sin(a*3.0)
+		a += 0.13*sin(PI*u) + curl*(0.39*sin(2*a+0.8) + 0.16)
+		return Vector3(sin(a)*r,y,-cos(a)*r)
+	var hem := 0.54 if dumbo else 0.81
+	var seam := b.verts.size()
+	rows = 12 if det else 6
+	b.add_grid(rows,cols,func(u: float,v: float) -> Array:
+		var a := v*TAU
+		var flute := absf(sin(4.0*a))
+		var p: Vector3 = arm.call(u*(hem-0.17*flute),a)
+		var col := cheek.lerp(web,0.05+0.82*flute)
+		col = cheek.lerp(pearl,0.68).lerp(col,_ss(0,0.4,u))
+		col = col.lerp(cheek,0.87*_ss(0.8,0.98,u))
+		return [p,col,Vector2(u,v)])
+	b.close_rings(seam,rows,cols)
+	for j in range(cols+1):
+		b.seams.append(Vector2i(seam-cols-1+j,seam+j))
+	# Seal the underside with a recessed oral disc. Avoid sharing normals
+	# across the fold between the inside and outside of the web.
+	var disc := b.verts.size()
+	b.add_grid(5 if det else 3,cols,func(u: float,v: float) -> Array:
+		var a := v*TAU
+		var p: Vector3 = arm.call(0.0,a)
+		p *= 1-u
+		p.y = -0.045-0.045*u+0.029*_ss(0.64,1,u)
+		var col := cheek.lerp(web,0.36+0.31*u+0.21*sin(a*8))
+		return [p,col.lerp(Color("38152c"),_ss(0.78,0.96,u)),Vector2(u,v)])
+	b.close_rings(disc,5 if det else 3,cols)
+	for i in 8:
+		var a := TAU*i/8.0
+		b.add_smooth_tube(18 if det else 10,8 if det else 5,
 			func(u: float) -> Vector3:
-				var r := lerpf(0.09, 0.30 if not is_dumbo else 0.24, pow(u, 0.85))
-				return Vector3(cos(ang) * r, lerpf(0.0, -0.27, u), sin(ang) * r),
-			func(u: float) -> float: return lerpf(0.044, 0.011, u),
-			func(u: float, _v: float) -> Color:
-				if not is_dumbo and u > 0.62: return Color("5be8ff")
-				return web_c)
-	e.add_eye_pair(Vector3(0.115, 0.09, -0.14), 0.032 if is_dumbo else 0.040, Color("202026") if is_dumbo else Color("4cf0ff"), det)
+				var p: Vector3 = arm.call(1.13*u-0.13,a)
+				# Surface gradually along the pleat instead of ending at the face.
+				return p-Vector3(sin(a),0,-cos(a))*0.066*_ss(0.29,0.0,u),
+			func(u: float) -> float:
+				return 0.003 + (0.029 if dumbo else 0.024)*pow(1.0-u,0.78) + 0.004*sin(u*PI),
+			func(u: float,v: float) -> Color:
+				var col := cheek.lerp(pearl,0.36 + 0.27*sin(v*TAU) + 0.28*u)
+				if not dumbo:
+					col = cheek.lerp(web,0.24+0.2*cos(v*TAU))
+					col = col.lerp(Color(Color("49eeff"),0.34),_ss(0.82,0.945,u))
+				return cheek.lerp(pearl,0.68).lerp(col,_ss(0.13,0.41,u)))
+		if det:
+			for k in 4:
+				var t := 0.49+0.105*k
+				var pos: Vector3 = arm.call(t,a)
+				var size := 0.011-0.0017*k
+				pos += Vector3(-sin(a),-1,cos(a))*size*1.28
+				b.add_ellipsoid(pos,Vector3.ONE*size,4,6,func(d: Vector3) -> Color:
+					return pearl.lerp(web,0.54*_ss(0.6,1,-d.y)))
+	# The ears open like cupped petals. Vampire squid fins sit farther
+	# back, higher on the mantle, with a narrow swept leading edge.
+	for sx: float in [-1.0,1.0]:
+		f.add_grid(16 if det else 8,8 if det else 4,func(u: float,v: float) -> Array:
+			var w := (2*v-1)*sqrt(maxf(0,1-pow(u,4)))
+			var bowl := sin(PI*u)
+			var p := Vector3(0.105+0.285*u,0.145+0.071*u+0.065*bowl,0.03+0.094*u)
+			p += Vector3(-0.045*w,w*(0.053+0.067*bowl)-0.028*w*w,0.082*w-0.062*bowl*sin(PI*v))
+			if not dumbo:
+				p = Vector3(0.08+0.171*u,0.203+0.11*u+0.036*bowl,0.054+0.17*u)
+				p += Vector3(-0.046*w,w*(0.044+0.045*bowl),0.04*w-0.031*sin(PI*v))
+			p.x *= sx
+			var edge := _ss(0.69,1,absf(w)+u*u*0.7)
+			var col := web.lerp(cheek,0.2+0.76*u)
+			return [p,col.lerp(pearl,edge*0.82),Vector2(u,v)],sx<0)
+	var eye := Vector3(0.112,0.051,-0.149) if dumbo else Vector3(0.115,0.069,-0.123)
+	var radius := 0.041 if dumbo else 0.055
+	for sx: float in [-1.0,1.0]:
+		var socket := Vector3(eye.x*sx,eye.y,eye.z)*0.79
+		b.add_ellipsoid(socket,Vector3.ONE*radius*1.15,8 if det else 5,12 if det else 8,
+			func(d: Vector3) -> Color: return web.lerp(cheek,0.72+0.26*d.y))
+	e.add_eye_pair(eye*0.93,radius,iris,det,1.01 if dumbo else 0.86)
 
 
 static func _build_nautilus(b: SurfBuf, f: SurfBuf, e: SurfBuf, det: bool) -> void:
 	var cream := Color("f2e6cf")
 	var rust := Color("a84828")
-	# Smooth 42-ring compressed logarithmic spiral chambered shell
-	b.add_smooth_tube(42 if det else 20, 14 if det else 8,
-		func(u: float) -> Vector3:
-			var a := lerpf(-0.4, PI * 2.25, u)
-			var r := lerpf(0.020, 0.205, pow(u, 1.45))
-			return Vector3(0.0, sin(a) * r + 0.03, cos(a) * r + 0.05),
-		func(u: float) -> float: return lerpf(0.028, 0.148, pow(u, 1.32)),
-		func(u: float, _v: float) -> Color: return cream.lerp(rust, _ss(-0.15, 0.25, sin(u * 38.0))),
-		Vector2(0.84, 1.0), true, false)
-	# Soft leathery protective hood
-	b.add_ellipsoid(Vector3(0.0, 0.10, -0.10), Vector3(0.115, 0.055, 0.12), 8, 8, func(_d: Vector3) -> Color: return rust.lerp(cream, 0.35))
-	# 14 gracefully curving cream tentacles peeking naturally from aperture
-	for i: int in range(14 if det else 8):
-		var a := lerpf(-0.95, 0.95, float(i) / float((14 if det else 8) - 1))
-		var row_y := -0.02 + 0.045 * sin(float(i) * 1.4)
-		f.add_smooth_tube(6, 4,
-			func(u: float) -> Vector3: return Vector3(sin(a) * 0.12 * u, row_y - u * u * 0.06, lerpf(-0.04, -0.35, u)),
-			func(u: float) -> float: return lerpf(0.014, 0.004, u),
-			func(_u: float, _v: float) -> Color: return cream.lerp(rust, 0.25))
-	e.add_eye_pair(Vector3(0.115, 0.02, -0.14), 0.034, Color("f0e4cc"), det)
+	# A rounded shell with a recessed umbilicus and raised spiral lip.
+	var shell := Vector3(0,0.033,0.076)
+	b.add_ellipsoid(shell,Vector3(0.15,0.246,0.248),24 if det else 12,32 if det else 16,
+		func(d: Vector3) -> Color: return cream.lerp(Color("c6ac87"),0.54*absf(d.x)))
+	for sx: float in [-1.0,1.0]:
+		b.add_smooth_tube(60 if det else 30,6 if det else 4,
+			func(u: float) -> Vector3:
+				var a := 2.3 + TAU*1.62*u
+				var r := 0.012 + 0.212*pow(u,1.62)
+				var x := 0.15 * sqrt(maxf(0.0,1.0-pow(r/0.248,2.0)))
+				return shell + Vector3(x*sx,sin(a)*r,cos(a)*r),
+			func(u: float) -> float: return 0.005+0.007*u,
+			func(_u: float, v: float) -> Color: return rust.lerp(cream,0.52 + 0.42*cos(v*TAU)))
+	b.add_ellipsoid(Vector3(0,-0.043,-0.14),Vector3(0.117,0.084,0.112),10,14,
+		func(d: Vector3) -> Color: return cream.lerp(rust,0.38-0.24*d.y))
+	b.add_ellipsoid(Vector3(0,0.016,-0.165),Vector3(0.112,0.055,0.13),8,12,
+		func(d: Vector3) -> Color: return rust.lerp(cream,0.45+0.24*d.y))
+	for i in 14:
+		var a := TAU * i / 14.0
+		f.add_smooth_tube(10 if det else 5, 6 if det else 4,
+			func(u: float) -> Vector3:
+				var r := 0.042 + u*u*0.092
+				return Vector3(cos(a)*r, -0.054 + sin(a)*r*0.61 - 0.047*u*u, -0.19 - u*(0.175+0.029*cos(5*a))),
+			func(u: float) -> float: return lerpf(0.014, 0.003, u),
+			func(u: float, _v: float) -> Color: return cream.lerp(rust, 0.12 + 0.43*pow(u,5.0)))
+	e.add_eye_pair(Vector3(0.106,-0.045,-0.175),0.033,Color("f0e4cc"),det,0.34)
 
 
 static func _build_deep_minnow(b: SurfBuf, f: SurfBuf, e: SurfBuf, det: bool, kind: String) -> void:
-	var is_lantern := (kind == "lantern")
-	var base_c := Color("162854") if is_lantern else Color("141a2c")
-	var glow_c := Color("58f2ff") if is_lantern else Color("44ffdc")
-	b.add_fish_body(28 if det else 12, 18 if det else 10, -0.44, 0.30,
+	var lantern := kind == "lantern"
+	var base := Color("172856") if lantern else Color("16132c")
+	var glow := Color("58e2ff") if lantern else Color("46eed2")
+	var flank := Color("5770a4") if lantern else Color("25566b")
+	b.add_fish_body(32 if det else 16,18 if det else 10,-0.458,0.32,
 		func(u: float) -> Vector4:
-			var s := sin(pow(clampf(u, 0.0, 1.0), 0.72) * PI)
-			return Vector4(0.090 * s, 0.148 * s, 0.138 * s, 0.0),
-		func(u: float, _v: float, p: Vector3, _ct: float) -> Color:
-			if is_lantern and p.y < -0.018:
-				var dot := _ss(0.42, 0.68, sin(u * 46.0))
-				return base_c.lerp(glow_c, dot)
-			return base_c)
-	if not is_lantern:
-		for sx: float in [-1.0, 1.0]:
-			e.add_ellipsoid(Vector3(0.068 * sx, -0.01, -0.26), Vector3(0.024, 0.022, 0.058), 8, 8, func(_d: Vector3) -> Color: return glow_c)
-	f.add_curved_fin(8 if det else 4, 3,
-		func(v: float) -> Vector3: return Vector3(0.0, 0.12 * sin(lerpf(0.25, 0.85, v) * PI), lerpf(-0.08, 0.18, v)),
-		func(v: float) -> Vector3: return Vector3(0.0, 0.21, lerpf(-0.02, 0.24, v)),
-		func(u: float, _v: float) -> Color: return base_c.lerp(glow_c, u * 0.45))
-	_caudal(f, 0.28, 0.50, 0.052, 0.175, 0.12, base_c.lightened(0.2), glow_c, det)
-	_pectorals(f, 0.068, -0.04, -0.16, 0.11, 0.06, base_c, glow_c, det)
-	e.add_eye_pair(Vector3(0.056, 0.048, -0.28), 0.036, Color("b8f6ff"), det)
+			var s := pow(maxf(0,sin(pow(u,0.63)*PI)),0.82)
+			if lantern:
+				return Vector4(0.078*s,0.095*s,0.117*s,-0.013*s)
+			return Vector4(0.128*s,0.192*s,0.136*s,-0.024*_ss(0.18,0,u)),
+		func(_u: float,_v: float,_p: Vector3,ct: float) -> Color:
+			return base.lerp(flank,_ss(0.33,-0.79,ct)))
+	if lantern:
+		_median(f,-0.088,0.065,0.076,0.076,base,flank,det,5)
+		_median(f,0.031,0.228,-0.04,0.061,base,flank,det)
+		_median(f,0.198,0.239,0.029,0.024,flank,glow,det)
+		_pelvics(f,0.034,-0.089,-0.056,0.061,0.072,base,flank,det)
+	else:
+		# The soft dorsal is separated from the sail of the first dorsal.
+		_median(f,-0.228,-0.053,0.116,0.064,base,flank,det,6)
+		_median(f,-0.008,0.203,0.057,0.06,base,glow.darkened(0.32),det)
+		_median(f,0.014,0.215,-0.067,0.064,base,flank,det)
+		for sx: float in [-1.0,1.0]:
+			# Curve each luminous suborbital organ around the cheek.
+			b.add_smooth_tube(12 if det else 6,8 if det else 5,
+				func(u: float) -> Vector3:
+					var z := -0.383+0.126*u
+					var y := -0.014-0.022*sin(PI*u)
+					return Vector3(sx*(b.flank_x(z,y)-0.004),y,z),
+				func(u: float) -> float: return 0.002+0.017*sin(u*PI),
+				func(_u: float,_v: float) -> Color: return Color(glow,0.13))
+	_caudal(f,0.3,0.54,0.048,0.144 if lantern else 0.171,0.066 if lantern else 0.11,base,flank,det)
+	_pectorals(f,0.068,-0.026,-0.16,0.102,0.089,base,flank,det)
+	e.add_eye_pair(Vector3(0,0.026 if lantern else 0.047,-0.327),0.042 if lantern else 0.058,Color("83cbec"),det,0.21)

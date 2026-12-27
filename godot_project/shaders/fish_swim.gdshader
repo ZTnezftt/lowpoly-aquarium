@@ -16,6 +16,8 @@ uniform float roughness_val = 0.40;
 uniform vec3 caustic_color : source_color = vec3(0.52, 0.96, 1.0);
 uniform float caustic_strength = 0.35;
 
+#include "marine_fish.gdshaderinc"
+
 varying vec3 v_world_pos;
 varying vec3 v_world_normal;
 
@@ -26,22 +28,39 @@ float caustic_quick(vec2 uv, float t) {
 	return pow(clamp(1.0 - abs(a + b) * 0.52, 0.0, 1.0), 3.0);
 }
 
-void vertex() {
+void classic_swim(inout vec3 pos, inout vec3 norm, vec2 uv) {
 	// Fish nose is at -Z (Godot FORWARD), tail is at +Z (Godot BACK)!
 	// Keep nose steady while flexing body & whipping tail gracefully!
-	float tail_w = smoothstep(-0.22, 0.48, VERTEX.z);
-	float wave = sin(TIME * swim_freq + phase_offset - VERTEX.z * 7.2);
+	float tail_w = smoothstep(-0.22, 0.48, pos.z);
+	float wave = sin(TIME * swim_freq + phase_offset - pos.z * 7.2);
 	float sway = wave * swim_amp * (0.08 + tail_w * tail_w * 1.35);
 	if (detailed) {
-		float slope = swim_amp * (2.7 * tail_w * wave * 6.0 * clamp((VERTEX.z + 0.22)/0.70,0.,1.) * clamp((0.48 - VERTEX.z)/0.70,0.,1.) / 0.70
-			- 7.2 * cos(TIME * swim_freq + phase_offset - VERTEX.z * 7.2) * (0.08 + tail_w*tail_w*1.35));
-		NORMAL = normalize(vec3(NORMAL.xy, NORMAL.z - slope * NORMAL.x));
-		if (fin) sway += 0.014 * UV.x * UV.x * sin(phase_offset + TIME*swim_freq*1.4 + UV.y*13.0 - UV.x*5.);
+		float slope = swim_amp * (2.7 * tail_w * wave * 6.0 * clamp((pos.z + 0.22)/0.70,0.,1.) * clamp((0.48 - pos.z)/0.70,0.,1.) / 0.70
+			- 7.2 * cos(TIME * swim_freq + phase_offset - pos.z * 7.2) * (0.08 + tail_w*tail_w*1.35));
+		norm = normalize(vec3(norm.xy, norm.z - slope * norm.x));
+		if (fin) sway += 0.014 * uv.x * uv.x * sin(phase_offset + TIME*swim_freq*1.4 + uv.y*13.0 - uv.x*5.);
 	}
-	VERTEX.x += sway;
+	pos.x += sway;
 	// Subtle vertical flutter on wide flowing fins
-	VERTEX.y += cos(TIME * swim_freq * 0.5 + phase_offset) * swim_amp * 0.12 * tail_w;
+	pos.y += cos(TIME * swim_freq * 0.5 + phase_offset) * swim_amp * 0.12 * tail_w;
+}
 
+void vertex() {
+	rest_pos = VERTEX;
+	if (marine_motion != 0) {
+		float beat = (pose_time < 0.0 ? TIME : pose_time) * swim_freq + phase_offset;
+		VERTEX = marine_pose(rest_pos, beat, swim_amp);
+		if (detailed) {
+			// Tangents follow the same deformation as the surface.
+			vec3 t = normalize(cross(NORMAL, abs(NORMAL.y) < 0.9 ? vec3(0.,1.,0.) : vec3(1.,0.,0.)));
+			vec3 b = cross(NORMAL,t);
+			t = marine_pose(rest_pos + t * 0.001, beat, swim_amp) - VERTEX;
+			b = marine_pose(rest_pos + b * 0.001, beat, swim_amp) - VERTEX;
+			NORMAL = normalize(cross(t,b));
+		}
+	} else {
+		classic_swim(VERTEX, NORMAL, UV);
+	}
 	v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	v_world_normal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
 }
@@ -55,7 +74,11 @@ void fragment() {
 	NORMAL = detailed && dot(NORMAL,NORMAL)>0.0001 ? normalize(NORMAL) : fn;
 
 	vec3 base_col = patterned ? texture(skin, UV).rgb : COLOR.rgb;
-	if (freshwater != 0) {
+	if (marine_motion != 0) {
+		if (dot(NORMAL, VIEW) < 0.0) NORMAL = -NORMAL;
+		if (!eye && COLOR.a > 0.99) base_col = marine_skin(base_col, rest_pos, UV, fin);
+	}
+	if (freshwater != 0 || marine_motion != 0) {
 		if (eye) {
 			float r = length(UV);
 			float aa = clamp(fwidth(r), 0.015, 0.16);
@@ -87,18 +110,19 @@ void fragment() {
 		base_col = pigment*pigment;
 	}
 	float up_mask = clamp(v_world_normal.y * 0.8 + 0.25, 0.0, 1.0);
-	float caust = caustic_quick(v_world_pos.xz, TIME * 0.9) * up_mask * caustic_strength;
+	float light_time = pose_time < 0.0 ? TIME : pose_time;
+	float caust = caustic_quick(v_world_pos.xz, light_time * 0.9) * up_mask * caustic_strength;
 
 	// Subtle iridescent rim glow so fish silhouettes pop vibrantly against water!
 	float ndv = clamp(dot(NORMAL, VIEW), 0.0, 1.0);
 	float rim = pow(1.0 - ndv, 3.0) * 0.18;
 
 	if (detailed && !eye) {
-		if (fin) {
+		if (fin && marine_motion != 3 && marine_motion != 4 && marine_pattern != 21) {
 			float ribs = abs(sin(UV.y * 62.832));
 			float ray = (1.0 - smoothstep(0.04, 0.24, ribs)) * (1.0 - smoothstep(0.004,0.024,fwidth(UV.y)));
 			base_col = mix(base_col, vec3(1.0,0.84,0.69), 0.18*ray + 0.13*pow(clamp(UV.x,0.0,1.0),6.));
-		} else {
+		} else if (marine_motion <= 1 && marine_pattern != 5 && marine_pattern != 6) {
 			vec2 st = UV * vec2(27.0,34.0);
 			st.x += 0.5 * mod(floor(st.y),2.0);
 			float scale = length(fract(st)-vec2(0.23,0.5));
@@ -112,4 +136,8 @@ void fragment() {
 	ROUGHNESS = detailed ? (eye ? 0.32 : (fin ? 0.61 : 0.50)) : (eye ? roughness_val : .68);
 	SPECULAR = detailed ? (fin ? 0.22 : 0.38) : (eye ? .54 : .14);
 	EMISSION = base_col * (emissive_boost + rim * 0.65) + caustic_color * caust * 0.42;
+	if (marine_motion != 0) {
+		// Vertex alpha marks luminous tissue only. No transparency pass.
+		EMISSION += base_col * (1.0 - COLOR.a) * 1.65;
+	}
 }

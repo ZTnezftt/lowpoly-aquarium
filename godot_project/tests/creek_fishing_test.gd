@@ -57,16 +57,17 @@ func run() -> void:
 	assert(waited, "Cast must settle into WAITING")
 	await snap("wait")
 
-	# 3. Deterministic bite from a real wild fish in zone 1
-	var target_fish: Dictionary = {}
-	for c in creek._wild:
-		if int(c["zone"]) == 1 and not bool(c["benthic"]):
-			target_fish = c
-			break
-	assert(not target_fish.is_empty(), "Expected wild fish in zone 1")
+	# 3. Wait for a real approach. A timer alone must never pull a distant
+	# fish under the bobber when transitioning from WAITING to NIBBLE.
+	for _i in 360:
+		if creek.rod.state != FishingRod.RodState.WAITING: break
+		await process_frame
+	assert(creek.rod.state == FishingRod.RodState.NIBBLE, "No wild fish reached the bait")
+	var target_fish: Dictionary = creek.rod.hooked_fish
+	assert(creek._wild.has(target_fish))
+	assert(target_fish.pos.distance_to(creek.rod.get_bait_world_pos()) <= 0.125)
 	var target_id: String = String(target_fish["id"])
 	var before_stock: int = w.stock_count(target_id)
-	assert(creek.rod.trigger_nibble_by(target_fish), "Must trigger nibble")
 	var got_bite := false
 	for _i in range(180):
 		await process_frame

@@ -52,6 +52,7 @@ var active := false
 var catches: Dictionary = {}
 var _names: Dictionary = {}
 var _detailed := true
+var _styles := preload("res://scripts/model_styles.gd").new()
 var _last_paused := false
 var _last_disabled := false
 
@@ -128,6 +129,7 @@ func setup(host_world) -> void:
 	active = true
 	_detailed = bool(world.styles.detailed) if (world and world.get("styles") != null) else true
 
+	_styles.detailed = _detailed
 	_init_names()
 	_build_viewport()
 	_build_hud()
@@ -553,10 +555,22 @@ func set_detailed(value: bool) -> void:
 		_low_btn.set_pressed_no_signal(not value)
 	terrain.set_detailed(value)
 	forager.set_detailed(value)
-	if world and world.get("styles") != null:
-		for c in _wild:
-			if not bool(c["benthic"]):
-				world.styles.apply(c["node"], "fish")
+	_styles.detailed = value
+	for c in _wild:
+		var node: Node3D = c.node
+		if c.benthic:
+			# Preview rigs own multiple meshes. Keep the dictionary used by
+			# the rod/net and the current world transform when rebuilding.
+			var replacement := _build_critter_preview(c.id)
+			replacement.transform = node.transform
+			creatures_root.add_child(replacement)
+			c.node = replacement
+			node.hide()
+			node.queue_free()
+		elif node.has_meta("fish_pack_id"):
+			Pack.set_detailed(node, value)
+		else:
+			_styles.apply(node, "fish")
 
 
 func wade_to_zone(zone_idx: int, instant: bool = false) -> void:
@@ -671,7 +685,7 @@ func _build_creature_node(id: String) -> Node3D:
 		if spec.get("scene") != null:
 			var inst: Node3D = (spec["scene"] as PackedScene).instantiate() as Node3D
 			world._setup_fish_materials(inst, float(spec["freq"]), float(spec["amp"]), 0.5, float(spec["emit"]), false)
-			world.styles.apply(inst, "fish")
+			_styles.apply(inst, "fish")
 			return inst
 	return Pack.build(id, _detailed)
 
@@ -1023,22 +1037,21 @@ func _step_wild_creatures(dt: float) -> void:
 			var c_sid: String = String(cand["id"])
 			if bool(cand["benthic"]) and not (c_sid in ["pleco", "axolotl"]):
 				continue
-			var cd := Vector2((cand["pos"] as Vector3).x - bait_pos.x, (cand["pos"] as Vector3).z - bait_pos.z).length()
+			if cand.flee_t > 0.0: continue
+			var cd: float = cand.pos.distance_to(bait_pos)
 			if cd < best_d:
 				best_d = cd
 				bait_candidate = cand
-		if _wait_elapsed > 2.6 and not bait_candidate.is_empty():
-			rod.trigger_nibble_by(bait_candidate)
 
 	for c in _wild:
 		# Skip normal AI for the currently hooked/leaping fish (controlled by FishingRod physics)
 		if tool_mode == ToolMode.ROD and rod.state in [FishingRod.RodState.NIBBLE, FishingRod.RodState.BITE, FishingRod.RodState.FIGHTING, FishingRod.RodState.LANDING] and c == rod.hooked_fish:
 			if rod.state in [FishingRod.RodState.NIBBLE, FishingRod.RodState.BITE]:
-				# Hold fish visibly nosing right beneath the bobber!
-				var bp := rod.bobber_pos
-				var fp := Vector3(bp.x, maxf(CreekTerrain.bed_y(bp.x, bp.z) + 0.05, bp.y - 0.14), bp.z)
-				c["pos"] = fp
-				(c["node"] as Node3D).position = fp
+				# Follow the bobber without snapping to its centre on the first nibble.
+				var fp: Vector3 = c.pos.move_toward(rod.get_bait_world_pos(), dt * 0.72)
+				c.vel = (fp - c.pos) / maxf(dt, 0.0001)
+				c.pos = fp
+				c.node.position = fp
 			continue
 
 		var pos: Vector3 = c["pos"]
@@ -1057,9 +1070,9 @@ func _step_wild_creatures(dt: float) -> void:
 		var attracted := (not bait_candidate.is_empty() and c == bait_candidate)
 		if attracted:
 			c["target"] = bait_pos
-			var bd_bait := Vector2(pos.x - bait_pos.x, pos.z - bait_pos.z).length()
-			if bd_bait < 0.36:
+			if _wait_elapsed >= 0.25 and pos.distance_to(bait_pos) <= 0.12:
 				rod.trigger_nibble_by(c)
+				continue
 
 		# Startle wild fish & shrimp if the hand net swings fast overhead!
 		if tool_mode == ToolMode.NET and net.state == HandNet.NetState.HOVER and net.move_speed > 1.45:
@@ -1072,7 +1085,7 @@ func _step_wild_creatures(dt: float) -> void:
 				vel.x = away.x * (0.48 if is_benthic else 0.96)
 				vel.z = away.y * (0.48 if is_benthic else 0.96)
 
-		if float(c["state_t"]) <= 0.0:
+		if not attracted and float(c["state_t"]) <= 0.0:
 			c["state_t"] = _rng.randf_range(1.6, 4.2)
 			var tz := _rng.randf_range(z_min, z_max)
 			var tcx := CreekTerrain.center_x(tz)
@@ -1085,6 +1098,9 @@ func _step_wild_creatures(dt: float) -> void:
 
 		var tgt: Vector3 = c["target"]
 		var spd: float = float(c["speed"]) * (2.1 if float(c["flee_t"]) > 0.0 else 1.0)
+		if attracted:
+			# Waiting increases approach speed, never the distance a fish can bite from.
+			spd = maxf(spd, lerpf(0.40, 0.88, smoothstep(0.0, 2.6, _wait_elapsed)))
 		var steer := (tgt - pos)
 		if steer.length_squared() > 0.002:
 			steer = steer.normalized() * spd
@@ -1092,7 +1108,7 @@ func _step_wild_creatures(dt: float) -> void:
 			steer = Vector3(0.0, 0.0, -spd * 0.35)
 
 		# Gentle same-species schooling cohesion for small stream fish
-		if not is_benthic and sid in SCHOOLING_SPECIES:
+		if not attracted and not is_benthic and sid in SCHOOLING_SPECIES:
 			var sum_p := Vector3.ZERO
 			var n_cnt := 0
 			for other in _wild:
@@ -1131,17 +1147,25 @@ func _step_wild_creatures(dt: float) -> void:
 		else:
 			vel = vel.lerp(Vector3(vel.x * 0.96, 0.0, vel.z * 0.96), clampf(dt * 1.5, 0.0, 1.0))
 
+		# A cast can land between two home zones. Let fish cross that boundary
+		# to investigate, and return gradually if the angler withdraws the bait.
+		var start := pos
 		pos += vel * dt
-		pos.z = clampf(pos.z, z_min - 0.2, z_max + 0.2)
+		if not attracted:
+			var zone_z := clampf(pos.z, z_min - 0.2, z_max + 0.2)
+			pos.z = move_toward(start.z, zone_z, maxf(0.52, absf(vel.z)) * dt)
 		var cx := CreekTerrain.center_x(pos.z)
 		var hw := CreekTerrain.channel_half_width(pos.z) * 0.80
-		pos.x = clampf(pos.x, cx - hw, cx + hw)
+		if attracted:
+			hw = maxf(hw, CreekTerrain.channel_half_width(pos.z) - 0.22)
+		pos.x = move_toward(start.x, clampf(pos.x, cx - hw, cx + hw), maxf(0.52, absf(vel.x)) * dt)
 		var by := CreekTerrain.bed_y(pos.x, pos.z)
 		var wy := CreekTerrain.water_y(pos.z)
-		if is_benthic:
-			pos.y = by + 0.012
+		if is_benthic and not attracted:
+			pos.y = maxf(by + 0.012, move_toward(start.y, by + 0.012, dt * 0.40))
 		else:
-			pos.y = clampf(pos.y, minf(by + 0.05, wy - 0.05), maxf(by + 0.05, wy - 0.05))
+			var margin := minf(0.05, maxf(0.0, wy - by) * 0.45)
+			pos.y = clampf(pos.y, by + margin, wy - margin)
 
 		c["pos"] = pos
 		c["vel"] = vel

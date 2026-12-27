@@ -389,6 +389,7 @@ func _step_single_shrimp(
 	var local_depth: float = water_y - local_sand_y
 	var cap: Dictionary = Species.get_critter_profile(String(s["variety"]))
 	var forage: Dictionary = s["forage"]
+	ForageBrain.tick(forage,dt)
 	var transit: Dictionary = s["transit"]
 
 	var on_shallow: bool = is_tidal and pos.x > drop_x - 0.08 and pos.y > shelf_y-0.05
@@ -420,7 +421,7 @@ func _step_single_shrimp(
 	var has_food_work: bool = (world.food_registry != null and not world.food_registry.is_empty()) or int(forage.get("goal_kind", 0)) == ForageBrain.GoalKind.FORAGE or state in [ShrimpState.FORAGE_MOVE, ShrimpState.SWIM_TRANSIT, ShrimpState.EAT_PAUSE]
 	if not shallow_danger and has_food_work and state != ShrimpState.TAIL_FLICK and state != ShrimpState.TIDE_RETREAT:
 		var busy_transit := (state == ShrimpState.SWIM_TRANSIT)
-		var decision := ForageBrain.evaluate_forage(world, forage, pos, cap, dt, busy_transit)
+		var decision := ForageBrain.evaluate_forage(world, forage, pos, cap, busy_transit)
 		var act: String = String(decision.get("action", "IDLE"))
 		if act == "ABORT_SETTLE":
 			if busy_transit:

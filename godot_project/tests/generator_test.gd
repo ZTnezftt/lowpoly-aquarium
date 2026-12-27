@@ -30,6 +30,8 @@ func run() -> void:
 		await click(page.back_button)
 	await capture("home")
 	assert(w.hud_root.visible and not page.visible)
+	w._toggle_settings_popover()
+	await process_frame
 	await click(w.generator_btn)
 	assert(page.visible and not d.active)
 	await click(page.back_button)
@@ -42,9 +44,9 @@ func run() -> void:
 	assert(page.visible and not d.active)
 	await click(page.apply_button)
 	assert(d.active and d.current_tool == 1 and not page.visible)
-	await click(d.tool_buttons[0])
+	d._select_tool(0)
 	await capture("editor")
-	await click(d.generator_button)
+	w.studio_dock.generator_requested.emit(1)
 	await capture("rock")
 	assert(page.visible and page.tool == 1)
 	var original := d.template.rock_seed
@@ -52,7 +54,8 @@ func run() -> void:
 	assert(page.draft.rock_seed != original)
 	await click(page.back_button)
 	assert(not page.visible and d.current_tool == 0 and d.template.rock_seed == original)
-	await click(d.tool_buttons[1])
+	w.studio_dock.generator_requested.emit(1)
+	await process_frame
 	await click(page.tabs[1])
 	await capture("wood")
 	assert(page.tool == 2)
@@ -76,7 +79,8 @@ func run() -> void:
 	assert(d.placed_nodes[-1].mesh.get_aabb() == mesh.get_aabb())
 	await capture("placement")
 	d._undo_last()
-	await click(d.tool_buttons[1])
+	w.studio_dock.generator_requested.emit(1)
+	await process_frame
 	page.seed_edit.value = 986
 	await click(page.apply_button)
 	assert(d.current_tool == 1 and d.template.rock_seed == 986)

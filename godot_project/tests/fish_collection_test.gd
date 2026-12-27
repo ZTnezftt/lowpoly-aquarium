@@ -7,15 +7,20 @@ func run() -> void:
 	var world := preload("res://scripts/aquarium_world.gd").new()
 	root.add_child(world)
 	print(world.school_description)
-	assert(world.fishes.size()==43)
-	var patterned := 0
-	for mat in world.fish_mats:
-		if mat.get_shader_parameter("patterned") == true:
-			patterned += 1
-	var expected := 0
+	assert(world.fishes.size() == 62)
+	# A cached material may be shared by a school. Verify the active skin
+	# of each imported model instead of counting material instances.
 	for f in world.fishes:
-		if f.species not in ["guppy","goldfish","betta"]: expected += 1
-	assert(patterned == expected)
+		if f.node.has_meta("uses_freshwater_mesh"):
+			continue
+		var patterned := false
+		for mi in f.node.find_children("*", "MeshInstance3D", true, false):
+			for surface in mi.mesh.get_surface_count():
+				var mat: ShaderMaterial = mi.get_active_material(surface)
+				if mat.get_shader_parameter("patterned"):
+					assert(mat.get_shader_parameter("skin") != null, f.species)
+					patterned = true
+		assert(patterned == (f.species not in ["guppy","goldfish","betta"]), f.species)
 	for frame in range(120):
 		await RenderingServer.frame_post_draw
 	for entry in world.Collection.ENTRIES:

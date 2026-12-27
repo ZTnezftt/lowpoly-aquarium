@@ -151,6 +151,12 @@ func query_candidates(origin: Vector3, radius: float, edible_types: Array) -> Ar
 	return out
 
 
+# Candidate selection and the final, atomic bite must agree about cover.
+func bite_clear(world: Node3D, origin: Vector3, food: Vector3) -> bool:
+	var offset := Vector3.UP * 0.035
+	return not world.hardscape or world.hardscape.segment_clear(origin + offset, food + offset, 0.022, 0.035)
+
+
 func consume_portion(
 	world: Node3D,
 	food_id: int,
@@ -174,12 +180,7 @@ func consume_portion(
 	if horiz > eat_range + float(item["radius"]):
 		return {"ok": false, "reason": "too_far"}
 	# Prevent eating through rock walls or solid hardscape barriers.
-	if world.hardscape and not world.hardscape.segment_clear(
-		consumer_pos + Vector3.UP * 0.035,
-		fpos + Vector3.UP * 0.035,
-		0.022,
-		0.035
-	):
+	if not bite_clear(world, consumer_pos, fpos):
 		return {"ok": false, "reason": "blocked"}
 
 	var rem := int(item["portions"]) - 1

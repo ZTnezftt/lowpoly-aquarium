@@ -965,6 +965,18 @@ func _collect_claimed_algae(exclude) -> Array:
 	return claimed
 
 
+# Glass routes store flat XZ endpoints. Check the foot and shell along
+# the actual sand surface, including the second lane after the U-turn.
+func _glass_walk_clear(start: Vector3, end: Vector3, pad: float) -> bool:
+	var steps := maxi(1,ceili(start.distance_to(end)/0.035))
+	for i in steps+1:
+		var probe := start.lerp(end,float(i)/steps)
+		probe.y = _world.habitat.sand_y(probe.x,probe.z)
+		if not _world.hardscape.point_clear(probe,pad) or not _world.hardscape.point_clear(probe+Vector3.UP*0.05,pad):
+			return false
+	return true
+
+
 func _plan_glass(a, tidal: bool, water: float, hx: float, hz: float) -> bool:
 	var g: GlassTrip = a.glass
 	var fish := a is PlecoAgent
@@ -1005,14 +1017,8 @@ func _plan_glass(a, tidal: bool, water: float, hx: float, hz: float) -> bool:
 					var end_base: float = _world.habitat.sand_y(exit.x, exit.z)
 					var ceiling := limit - pad - radius - 0.045
 					if ceiling < maxf(base, end_base) + pad + 0.06: continue
-					var clear := true
-					var steps := maxi(2, ceili(walk_len / 0.08))
-					for i in range(steps + 1):
-						var probe := start.lerp(foot, float(i) / steps)
-						if _compute_obstacle_repulsion(probe, pad).length_squared() > 0.01:
-							clear = false
-							break
-					if not clear: continue
+					if not _glass_walk_clear(start,foot,pad): continue
+					if not _glass_walk_clear(exit,exit-outward*0.24,pad): continue
 					best = walk_len + pad
 					g.outward = outward
 					g.side = direction
@@ -1042,19 +1048,8 @@ func _plan_glass(a, tidal: bool, water: float, hx: float, hz: float) -> bool:
 				var end_base: float = _world.habitat.sand_y(exit.x,exit.z)
 				var ceiling := limit - pad - radius - 0.045
 				if ceiling < maxf(base,end_base) + pad + 0.06: continue
-				var clear := true
-				var steps := ceili(gap / 0.065)
-				for i in range(steps + 1):
-					var probe := start.lerp(edge,float(i)/steps)
-					if _compute_obstacle_repulsion(probe,pad).length_squared() > 0.01:
-						clear = false
-						break
-				for i in 5:
-					var probe: Vector3 = exit - outward * 0.055 * i
-					if _compute_obstacle_repulsion(probe,pad).length_squared() > 0.01:
-						clear = false
-						break
-				if not clear: continue
+				if not _glass_walk_clear(start,edge,pad): continue
+				if not _glass_walk_clear(exit,exit-outward*0.24,pad): continue
 				best = gap
 				g.outward = outward
 				g.side = direction
@@ -1094,7 +1089,6 @@ func _step_glass(a, dt: float, tidal: bool, water: float, hx: float, hz: float) 
 		a.pos.y = _world.habitat.sand_y(a.pos.x,a.pos.z)
 		a.smooth_up = Vector3.UP
 	if not g.active:
-		Hunger.tick(a.forage, dt)
 		var algae_boost := 2.4 if (_world and _world.get("wall_algae") != null and Hunger.wants_food(a.forage, 0.9) and _world.wall_algae.total_algae() > 0.5) else 1.0
 		g.wait -= dt * algae_boost
 		if g.wait > 0 or (fish and a.state != "rest"): return false
@@ -1349,6 +1343,7 @@ func _step_snail(s: SnailAgent, dt: float, is_tidal: bool, water_y: float, half_
 		else:
 			ForageBrain.reset_for_tank_switch(s.forage)
 		s.smooth_up = _world.habitat.sand_normal(s.pos.x,s.pos.z)
+	ForageBrain.tick(s.forage,dt)
 	if s.directed_active and _step_directed_snail(s, dt, water_y):
 		_animate_snail(s)
 		return
@@ -1429,7 +1424,7 @@ func _step_forage_snail(s: SnailAgent, dt: float, is_tidal: bool, water_y: float
 			return false
 		return false
 
-	var dec: Dictionary = ForageBrain.evaluate_forage(_world, s.forage, s.pos, cap, dt, s.shelf_arc.active)
+	var dec: Dictionary = ForageBrain.evaluate_forage(_world, s.forage, s.pos, cap, s.shelf_arc.active)
 	var act: String = String(dec.get("action", "IDLE"))
 	if act == "ABORT_SETTLE":
 		if s.shelf_arc.active:
@@ -1567,6 +1562,7 @@ func _animate_snail(s: SnailAgent) -> void:
 
 
 func _step_pleco(p: PlecoAgent, dt: float, is_tidal: bool, water_y: float, half_x: float, half_z: float) -> void:
+	ForageBrain.tick(p.forage,dt)
 	p.flare_phase += dt * 0.9
 	if _step_glass(p,dt,is_tidal,water_y,half_x,half_z):
 		_animate_pleco(p,dt)
@@ -1597,7 +1593,7 @@ func _step_pleco(p: PlecoAgent, dt: float, is_tidal: bool, water_y: float, half_
 		if p.forage.is_empty():
 			p.forage = ForageBrain.make_state(0)
 		var pcap: Dictionary = Species.get_critter_profile("pleco")
-		var pdec: Dictionary = ForageBrain.evaluate_forage(_world, p.forage, p.pos, pcap, dt, false)
+		var pdec: Dictionary = ForageBrain.evaluate_forage(_world, p.forage, p.pos, pcap, false)
 		var pact: String = String(pdec.get("action", "IDLE"))
 		if pact == "FOLLOW_ROUTE":
 			foraging_pleco = true

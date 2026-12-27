@@ -8,6 +8,8 @@ func run() -> void:
 	root.add_child(w)
 	var d := w.designer
 	var b := d.burrow
+	if not b.visible:
+		assert(w.release_fish("ray", 1).is_empty())
 	b.repeat = false
 	assert(b.target.y > 0.4)
 	var baseline := d.sand.sand_heights.duplicate()
@@ -25,7 +27,7 @@ func run() -> void:
 	b.rest_seconds = 0.0
 	var point := Vector3(.12, d.surface.height_at(.12,.43), .43)
 	assert(d.handle_viewport_click(w.camera,w.camera.unproject_position(point),false,.05))
-	assert(b.target.distance_to(Vector2(point.x,point.z)) < .025)
+	assert(b.target.distance_to(Vector2(point.x,point.z)) < .025, "expected %s, hit %s, target %s" % [point,d.last_cursor_hit,b.target])
 	for i in range(140): b._process(.1)
 	assert(b.phase == b.Phase.REST)
 	b.wake()

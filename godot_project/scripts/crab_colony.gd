@@ -1424,6 +1424,7 @@ func _step_single_crab(
 
 	var cap: Dictionary = Species.get_critter_profile(species)
 	var forage: Dictionary = crab["forage"]
+	ForageBrain.tick(forage,dt)
 	var arc: ShelfArc = crab["shelf_arc"]
 
 	# Tier 1: Tide safety check (non-amphibious crabs retreat continuously to deep water).
@@ -1466,7 +1467,7 @@ func _step_single_crab(
 	var has_food_work: bool = (world.food_registry != null and not world.food_registry.is_empty()) or int(forage.get("goal_kind", 0)) == ForageBrain.GoalKind.FORAGE or state in [CrabState.FORAGE_MOVE, CrabState.CLIMB_SHELF, CrabState.EAT_PAUSE]
 	if not in_danger and not is_retreating and has_food_work:
 		var busy_climb: bool = (state == CrabState.CLIMB_SHELF)
-		var decision: Dictionary = ForageBrain.evaluate_forage(world, forage, pos, cap, dt, busy_climb)
+		var decision: Dictionary = ForageBrain.evaluate_forage(world, forage, pos, cap, busy_climb)
 		var act: String = String(decision.get("action", "IDLE"))
 		if act == "ABORT_SETTLE":
 			if busy_climb:

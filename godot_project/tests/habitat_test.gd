@@ -24,7 +24,8 @@ func run() -> void:
 	for node in spans:
 		print(node.name," travel=",spans[node].y-spans[node].x)
 		assert(spans[node].y-spans[node].x > 0.95)
-	d.plant_idx = 7
+	d.plant_idx = d.PLANT_ASSETS.find_custom(func(item): return item.get("coral_kind") == "bubble_anemone")
+	assert(d.plant_idx >= 0)
 	d._spawn_plant_asset(Vector3(-0.85,0,0.2))
 	var plant = d.placed_nodes.back()
 	w._update_fish(0.05)

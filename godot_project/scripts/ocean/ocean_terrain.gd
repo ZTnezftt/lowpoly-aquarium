@@ -40,6 +40,8 @@ var _coral_nodes: Array[Node3D] = []
 var _kelp_mm: MultiMeshInstance3D
 var _kelp_data: Array[Dictionary] = []
 var _vent_bubbles: Array[Dictionary] = []
+# Static envelopes for swimming. The kelp blades and light shafts are permeable.
+var swim_obstacles: Array[AABB] = []
 var _clock := 0.0
 var _detailed := true
 
@@ -80,6 +82,7 @@ func build(detailed: bool) -> void:
 	_coral_nodes.clear()
 	_kelp_data.clear()
 	_vent_bubbles.clear()
+	swim_obstacles.clear()
 
 	_build_seabed()
 	_build_water_surface()
@@ -203,12 +206,13 @@ func _build_water_surface() -> void:
 
 
 func _build_sunlight_shafts() -> void:
-	var shaft_mat := StandardMaterial3D.new()
-	shaft_mat.albedo_color = Color(0.55, 0.94, 0.98, 0.036)
-	shaft_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	shaft_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	shaft_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-
+	# A constant-alpha cone shows up as a hard wall as the diver crosses
+	# its end cap. Use the tank's feathered, edge-on fading light ribbons.
+	var shaft_mat := ShaderMaterial.new()
+	shaft_mat.shader = preload("res://shaders/god_rays.gdshader")
+	shaft_mat.set_shader_parameter("ray_intensity", 0.10)
+	var ribbon := QuadMesh.new()
+	ribbon.size = Vector2(4.1, 7.8)
 	var specs := [
 		Vector3(-4.5, -1.8, 13.5),
 		Vector3(3.8, -2.0, 10.5),
@@ -218,13 +222,8 @@ func _build_sunlight_shafts() -> void:
 		Vector3(2.8, -3.4, -16.5),
 	]
 	for sp: Vector3 in specs:
-		var cm := CylinderMesh.new()
-		cm.top_radius = 0.55
-		cm.bottom_radius = 2.45
-		cm.height = 7.8
-		cm.radial_segments = 10
 		var mi := MeshInstance3D.new()
-		mi.mesh = cm
+		mi.mesh = ribbon
 		mi.material_override = shaft_mat
 		mi.position = sp
 		mi.rotation_degrees = Vector3(12.0, 0.0, -16.0)
@@ -294,6 +293,7 @@ func _build_coral_reef() -> void:
 		mi.scale = Vector3(sc * rng.randf_range(0.8, 1.3), sc * rng.randf_range(0.65, 1.1), sc)
 		mi.rotation.y = rng.randf_range(0.0, TAU)
 		add_child(mi)
+		swim_obstacles.append(mi.transform * mi.get_aabb())
 
 	# REAL CoralPack corals & anemones (NO plain smooth spheres!)
 	var kinds := ["brain_coral", "bubble_anemone", "torch_coral", "mushroom_coral", "staghorn_fine"]
@@ -339,6 +339,7 @@ func _build_coral_reef() -> void:
 		mi.scale = Vector3(sc * 1.12, sc * 0.85, sc * 1.12)
 		mi.rotation.y = rng.randf_range(0.0, TAU)
 		add_child(mi)
+		swim_obstacles.append(mi.transform * mi.get_aabb())
 		placed_t += 1
 
 	# Bundled aquascape_corals.glb reef centerpiece clusters
@@ -500,6 +501,8 @@ func _build_kelp_forest_and_wreck() -> void:
 	mast.position = Vector3(0.95, 0.65, 0.4)
 	mast.rotation_degrees = Vector3(72.0, 22.0, 18.0)
 	wreck.add_child(mast)
+	for solid: MeshInstance3D in [keel,ribs_mi,mast]:
+		swim_obstacles.append(wreck.transform * solid.transform * solid.get_aabb())
 
 	# Sculpted iron ship anchor resting on the sand beside wreck
 	var anc := Node3D.new()
@@ -586,6 +589,7 @@ func _build_abyss_vents_and_glow() -> void:
 		ch.material_override = vent_mat
 		ch.position = Vector3(vp.x, vy - 0.15, vp.z)
 		add_child(ch)
+		swim_obstacles.append(ch.transform * ch.get_aabb())
 
 		var rim := MeshInstance3D.new()
 		var rm := TorusMesh.new()

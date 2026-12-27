@@ -113,20 +113,22 @@ static func check_safety(
 	return {"danger": false, "reason": ""}
 
 
-static func evaluate_forage(
-	world: Node3D,
-	f: Dictionary,
-	pos: Vector3,
-	cap: Dictionary,
-	dt: float,
-	busy_mid_transit: bool
-) -> Dictionary:
+# Run once per agent, including steps spent climbing a pane or retreating.
+static func tick(f: Dictionary, dt: float) -> void:
 	f["scan_cd"] = maxf(0.0, float(f.get("scan_cd", 0.0)) - dt)
 	f["recheck_cd"] = maxf(0.0, float(f.get("recheck_cd", 0.0)) - dt)
 	f["eat_cd"] = maxf(0.0, float(f.get("eat_cd", 0.0)) - dt)
 	f["commit_t"] = maxf(0.0, float(f.get("commit_t", 0.0)) - dt)
 	Hunger.tick(f, dt)
 
+
+static func evaluate_forage(
+	world: Node3D,
+	f: Dictionary,
+	pos: Vector3,
+	cap: Dictionary,
+	busy_mid_transit: bool
+) -> Dictionary:
 	var registry = world.food_registry
 	if registry == null or registry.is_empty():
 		if int(f.get("goal_kind", GoalKind.NONE)) == GoalKind.FORAGE:

@@ -25,12 +25,12 @@ func run() -> void:
 	w.tank_half_x += 0.25
 	assert(env.half_x == w.tank_half_x)
 	w.tank_half_x = old_x
-	assert(w.stock_specs.size() == 21)
+	assert(w.stock_specs.size() == Species.SPECIES_PROFILES.size())
 	for id in w.stock_specs:
 		var profile := Species.get_profile(id)
-		assert(Species.SPECIES_PROFILES.has(id) or id in ["german_ram", "threadfin_rainbow"])
+		assert(Species.SPECIES_PROFILES.has(id), id)
 		assert(not profile.traits.is_empty(), id)
-	assert(Species.CRITTER_GROUPS.size() == 13)
+	assert(Species.CRITTER_GROUPS.size() == 14)
 	for id in Species.CRITTER_GROUPS:
 		assert(w.critter_colony(id) != null, id)
 	w.designer.restore_default_scene()

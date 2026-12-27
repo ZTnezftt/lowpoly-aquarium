@@ -66,14 +66,26 @@ func advance(world: Node3D, f: Dictionary, idx: int,
 
 	# --- 7. 玻璃壁、底砂、水面与异形缸几何安全约束 ---
 	var margin := 0.22
+	var above := 0.08
+	var below := 0.0
+	var wall_x := 0.10
+	var wall_z := 0.10
+	if f.has("swim_bounds"):
+		# Project the local envelope through pitch, bank and tank scale.
+		var box: AABB = Transform3D(f.node.basis, Vector3.ZERO) * f.swim_bounds
+		above = maxf(above, box.end.y + 0.015)
+		below = -box.position.y + 0.015
+		wall_x = clampf(maxf(-box.position.x, box.end.x), 0.10, tank_hx * 0.8)
+		wall_z = clampf(maxf(-box.position.z, box.end.z), 0.10, tank_hz * 0.8)
+		margin = maxf(margin, maxf(wall_x, wall_z) + 0.045)
 	if not is_tidal:
 		# Look ahead before reaching the glass, including sideways drift.
 		# Leave room for the outside of a turning school.
 		var schooling := (tmask & T_SCHOOLING) != 0
 		var ahead := pos + (vel + drift) * (0.66 if schooling else 0.56)
-		var inner := Vector3(tank_hx-0.18,water_y-0.13,tank_hz-0.18)
-		var hi_y := water_y - 0.13
-		var lo_y := minf(hi_y - 0.02, maxf(0.22, local_sand_y + 0.12))
+		var inner := Vector3(tank_hx-maxf(0.18, wall_x),water_y-0.13,tank_hz-maxf(0.18, wall_z))
+		var hi_y := water_y - maxf(0.13, above + 0.03)
+		var lo_y := minf(hi_y - 0.02, maxf(0.22, local_sand_y + maxf(0.12, below + 0.03)))
 		var safe := ahead.clamp(Vector3(-inner.x, lo_y, -inner.z), Vector3(inner.x, hi_y, inner.z))
 		steer += (safe-ahead) * (22.0 if schooling else 13.0)
 	if pos.x < -tank_hx + margin: steer.x += (-tank_hx + margin - pos.x) * 8.0
@@ -212,24 +224,24 @@ func advance(world: Node3D, f: Dictionary, idx: int,
 	else:
 		f["stuck_t"] = maxf(0.0, float(f.get("stuck_t", 0.0)) - dt * 2.0)
 
-	pos.x = clampf(pos.x, -tank_hx + 0.10, tank_hx - 0.10)
-	pos.z = clampf(pos.z, -tank_hz + 0.10, tank_hz - 0.10)
-	var fish_clear: float = maxf(0.075, radius * 0.95)
+	pos.x = clampf(pos.x, -tank_hx + wall_x, tank_hx - wall_x)
+	pos.z = clampf(pos.z, -tank_hz + wall_z, tank_hz - wall_z)
+	var fish_clear: float = maxf(maxf(0.075, radius * 0.95), below)
 	var cur_sand_y: float = env.sand_y(pos.x, pos.z)
 	# If the player sculpted a tall sand mound near/above the water surface, push fish downhill into deeper water.
-	if not is_tidal and cur_sand_y + fish_clear > water_y - 0.08:
+	if not is_tidal and cur_sand_y + fish_clear > water_y - above:
 		var sn := env.sand_normal(pos.x, pos.z)
 		var dh := Vector2(sn.x, sn.z)
 		if dh.length_squared() < 0.001:
 			dh = Vector2(-pos.x, -pos.z)
 		dh = dh.normalized()
-		pos.x = clampf(pos.x + dh.x * maxf(spd, 0.25) * dt * 1.4, -tank_hx + 0.10, tank_hx - 0.10)
-		pos.z = clampf(pos.z + dh.y * maxf(spd, 0.25) * dt * 1.4, -tank_hz + 0.10, tank_hz - 0.10)
+		pos.x = clampf(pos.x + dh.x * maxf(spd, 0.25) * dt * 1.4, -tank_hx + wall_x, tank_hx - wall_x)
+		pos.z = clampf(pos.z + dh.y * maxf(spd, 0.25) * dt * 1.4, -tank_hz + wall_z, tank_hz - wall_z)
 		vel.x = lerpf(vel.x, dh.x * spd, clampf(dt * 6.0, 0.0, 1.0))
 		vel.z = lerpf(vel.z, dh.y * spd, clampf(dt * 6.0, 0.0, 1.0))
 		cur_sand_y = env.sand_y(pos.x, pos.z)
 	var hard_min_y: float = (maxf(shelf_y + 0.11, cur_sand_y + fish_clear) if (is_tidal and pos.x > drop_x - 0.05) else maxf(0.18, cur_sand_y + fish_clear))
-	var hard_max_y := maxf(hard_min_y + 0.02, water_y - 0.08)
+	var hard_max_y := maxf(hard_min_y + 0.02, water_y - above)
 	if is_tidal and pos.x <= drop_x:
 		# The floor drops at the lip. Let a retreating fish descend
 		# continuously instead of snapping down to the new ceiling.

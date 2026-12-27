@@ -67,7 +67,7 @@ func run() -> void:
 
 	# Place procedural coral
 	d._select_tool(3)
-	d.plant_idx = 7 # bubble_anemone
+	d.plant_idx = d.PLANT_ASSETS.find_custom(func(item): return item.get("coral_kind") == "bubble_anemone") # bubble_anemone
 	d.plant_scale = 1.35
 	d._spawn_plant_asset(Vector3(0.65, 0.0, 0.22))
 	var coral: Node3D = d.placed_nodes.back()
@@ -90,6 +90,8 @@ func run() -> void:
 	assert(w.release_fish("pleco", 1).is_empty())
 	assert(w.release_fish("moon_jelly", 1).is_empty())
 	assert(w.release_fish("garden_eel", 2).is_empty())
+	assert(w.release_fish("seahorse", 2).is_empty())
+	assert(w.release_fish("lanternfish", 1).is_empty())
 
 	assert(w.save_tank(tmp_path), "save_tank failed")
 	assert(TankStorage.has_save(tmp_path), "Save file missing")
@@ -142,7 +144,9 @@ func run() -> void:
 	assert(w.current_mood == 2)
 	assert(w.selected_food_type == "algae_wafer")
 
-	assert(w.fishes.size() == 6, "Expected exact 6 fish, got %d" % w.fishes.size())
+	assert(w.fishes.size() == 9, "Expected exact 9 fish, got %d" % w.fishes.size())
+	assert(w.stock_count("seahorse") == 2 and w.stock_count("lanternfish") == 1)
+	assert(w.marine_nodes.size() == 3)
 	assert(w.stock_count("tetra") == 3)
 	assert(w.stock_count("betta") == 1)
 	assert(w.stock_count("corydoras") == 2)
@@ -243,30 +247,38 @@ func run() -> void:
 	assert(not w.remove_fish("pleco", 1).is_empty(), "Removing absent pleco should return error")
 	assert(not w.remove_fish("ray", 1).is_empty(), "Removing absent ray should return error")
 
-	# Showroom UI flow: stay open, +5, add, remove, remove_all, live badges
-	w._open_showroom()
+	# Stock controls live on the dock. The showroom only observes the tank.
+	w._open_studio("livestock")
+	var dock = w.studio_dock
+	var card: Dictionary = dock.bio_cards["tetra"]
+	assert(not card.minus_btn.disabled and card.count_lbl.text == "×15")
+	card.plus5_btn.pressed.emit()
+	card.plus_btn.pressed.emit()
+	assert(w.stock_count("tetra") == 21 and card.count_lbl.text == "×21")
+	card.minus_btn.pressed.emit()
+	assert(w.stock_count("tetra") == 20 and card.count_lbl.text == "×20")
+	dock._adjust_stock("tetra", -20)
+	assert(w.stock_count("tetra") == 0 and card.minus_btn.disabled)
+	dock._set_bio_group("marine")
+	var marine: Dictionary = dock.bio_cards["emperor_angelfish"]
+	assert(marine.panel.visible and not card.panel.visible)
+	marine.plus_btn.pressed.emit()
+	assert(w.marine_nodes.size() == 1 and marine.count_lbl.text == "×1")
+	w._open_showroom_at("emperor_angelfish")
 	await process_frame
 	var panel = w.showroom
 	assert(panel != null and panel.active)
-	panel._select("tetra")
-	assert(not panel.remove_btn.disabled)
-	assert(not panel.remove_all.disabled)
-	assert("(15)" in panel.buttons["tetra"].text, "Expected count badge in list: %s" % panel.buttons["tetra"].text)
-	panel._change(5)
-	assert(panel.amount == 6, "Expected amount 6 after +5 from 1, got %d" % panel.amount)
-	panel._release()
-	assert(panel.active, "Showroom must stay open after releasing")
-	assert(w.stock_count("tetra") == 21)
-	assert("(21)" in panel.buttons["tetra"].text)
-	panel._remove()
-	assert(panel.active, "Showroom must stay open after removing")
-	assert(w.stock_count("tetra") == 15)
-	panel._remove_all()
-	assert(panel.active, "Showroom must stay open after remove_all")
-	assert(w.stock_count("tetra") == 0)
-	assert(panel.remove_btn.disabled)
-	assert(panel.remove_all.disabled)
+	assert("(1)" in panel.buttons["emperor_angelfish"].text)
+	var tank_mesh: MeshInstance3D = w.marine_nodes[0].get_node("FishMesh")
+	var tank_mat: ShaderMaterial = tank_mesh.get_active_material(0)
+	assert(tank_mat.get_shader_parameter("marine_pattern") == 1)
+	var previous: bool = w.styles.detailed
+	panel._set_detail(not previous)
+	assert(w.styles.detailed == previous and tank_mat.get_shader_parameter("detailed") == previous)
 	panel.close()
+	marine.minus_btn.pressed.emit()
+	assert(w.marine_nodes.is_empty() and marine.minus_btn.disabled)
+	w._close_studio()
 
 	TankStorage.delete_save(tmp_path)
 	assert(not TankStorage.has_save(tmp_path))

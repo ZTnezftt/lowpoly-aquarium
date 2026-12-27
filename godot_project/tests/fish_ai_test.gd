@@ -14,6 +14,7 @@ func shot(label: String) -> void:
 func run() -> void:
 	var w := preload("res://scripts/aquarium_world.gd").new()
 	root.add_child(w)
+	w.styles.changed.disconnect(w._save_style)
 	await process_frame
 
 	# 1. 验证全部 21 物种 62 尾鱼正确挂载通用内核与特化 traits
@@ -38,8 +39,8 @@ func run() -> void:
 	assert(foraging > 0 and foraging < w.fishes.size())
 
 	# 3. 验证造景列表可放置新的程序化奶嘴海葵
-	assert(w.designer.PLANT_ASSETS.size() == 12)
-	w.designer.plant_idx = 7
+	assert(w.designer.PLANT_ASSETS.size() == 13)
+	w.designer.plant_idx = w.designer.PLANT_ASSETS.find_custom(func(item): return item.get("coral_kind") == "bubble_anemone")
 	w.designer._spawn_plant_asset(Vector3(-0.6, 0.0, 0.1))
 	assert(w.designer.placed_nodes.size() == 1 and w.designer.placed_nodes[0].has_meta("coral_kind"))
 

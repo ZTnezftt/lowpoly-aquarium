@@ -59,7 +59,8 @@ var cam_pivot := Node3D.new()
 var camera := Camera3D.new()
 
 var _creatures: Array[Dictionary] = []
-var _marine_nodes: Array[Node3D] = []
+var _motion := preload("res://scripts/ocean/ocean_motion.gd").new()
+var _styles := preload("res://scripts/model_styles.gd").new()
 var _rng := RandomNumberGenerator.new()
 
 # Swimming & camera state
@@ -103,10 +104,12 @@ func setup(host_world) -> void:
 	active = true
 	_detailed = bool(world.styles.detailed) if (world and world.get("styles") != null) else true
 
+	_styles.detailed = _detailed
 	_init_names()
 	_build_viewport()
 	_build_hud()
 	_populate_ocean()
+	_motion.setup(_creatures,BIOME_Z_BOUNDS,terrain,_rng)
 	_build_plankton()
 
 	diver_pos = OceanTerrain.ZONE_CENTERS[0]
@@ -327,8 +330,12 @@ func set_detailed(value: bool) -> void:
 	if _low_btn:
 		_low_btn.set_pressed_no_signal(not value)
 	terrain.set_detailed(value)
-	for mn in _marine_nodes:
-		MarinePack.set_detailed(mn, value)
+	_styles.detailed = value
+	for creature in _creatures:
+		if creature.marine:
+			MarinePack.set_detailed(creature.node, value)
+		else:
+			_styles.apply(creature.node, "fish")
 
 
 func swim_to_zone(zone_idx: int, instant: bool = false) -> void:
@@ -439,9 +446,12 @@ func _spawn_marine(entry: Dictionary, biome: int) -> void:
 	var node := MarinePack.build(sid, _detailed)
 	var ocean_len: float = float(entry.get("ocean_len", 0.35))
 	node.scale = Vector3.ONE * ocean_len
+	var bounds := MarinePack.swim_bounds(node)
+	var top_clear := maxf(0.95, bounds.end.y * ocean_len + 0.15)
+	var bottom_clear := maxf(0.65, -bounds.position.y * ocean_len + 0.12)
+	sy = clampf(sy, by + bottom_clear, -top_clear)
 	node.position = Vector3(sx, sy, sz)
 	creatures_root.add_child(node)
-	_marine_nodes.append(node)
 
 	_creatures.append({
 		"id": sid,
@@ -449,6 +459,9 @@ func _spawn_marine(entry: Dictionary, biome: int) -> void:
 		"biome": biome,
 		"giant": giant,
 		"ocean_len": ocean_len,
+		"swim_bounds": bounds,
+		"top_clear": top_clear,
+		"bottom_clear": bottom_clear,
 		"pos": Vector3(sx, sy, sz),
 		"vel": Vector3(0.25, 0.0, 0.0),
 		"yaw": _rng.randf_range(-PI, PI),
@@ -458,6 +471,7 @@ func _spawn_marine(entry: Dictionary, biome: int) -> void:
 		"phase": _rng.randf_range(0.0, TAU),
 		"marine": true,
 	})
+	node.get_node("FishMesh").set_instance_shader_parameter("phase_offset", _creatures.back().phase)
 
 
 func _spawn_classic(cid: String, spec: Dictionary, biome: int) -> void:
@@ -468,7 +482,7 @@ func _spawn_classic(cid: String, spec: Dictionary, biome: int) -> void:
 	var sy := _rng.randf_range(by + 0.7, -1.2)
 	var inst: Node3D = (spec["scene"] as PackedScene).instantiate() as Node3D
 	world._setup_fish_materials(inst, float(spec["freq"]), float(spec["amp"]), _rng.randf_range(0.0, TAU), float(spec["emit"]), false)
-	world.styles.apply(inst, "fish")
+	_styles.apply(inst, "fish")
 	var sc := float(spec["length"]) * 1.45
 	inst.scale = Vector3.ONE * sc
 	inst.position = Vector3(sx, sy, sz)
@@ -566,51 +580,16 @@ func _apply_atmosphere(zone_idx: int, blend: float) -> void:
 
 
 func _step_creatures(dt: float) -> void:
-	for c in _creatures:
-		var pos: Vector3 = c["pos"]
-		var vel: Vector3 = c["vel"]
-		var node: Node3D = c["node"]
-		var biome: int = int(c["biome"])
-		var zb: Vector2 = BIOME_Z_BOUNDS[biome]
-		c["state_t"] = float(c["state_t"]) - dt
-		c["phase"] = float(c["phase"]) + dt * 1.8
-
-		if float(c["state_t"]) <= 0.0:
-			c["state_t"] = _rng.randf_range(2.2, 5.2)
-			var tx := _rng.randf_range(-11.5, 11.5)
-			var tz := _rng.randf_range(zb.x, zb.y)
-			var by := OceanTerrain.bed_y(tx, tz)
-			var top_y := -1.2 if biome == 0 else (-1.8 if biome == 1 else (-2.6 if biome == 2 else -6.8))
-			var ty := _rng.randf_range(by + 0.85, maxf(by + 1.2, top_y))
-			c["target"] = Vector3(tx, ty, tz)
-
-		var tgt: Vector3 = c["target"]
-		var spd: float = float(c["speed"])
-		var to_t := tgt - pos
-		var steer := to_t.normalized() * spd if to_t.length_squared() > 0.04 else Vector3(0.0, 0.0, -spd * 0.3)
-		vel = vel.lerp(steer, clampf(dt * 1.8, 0.0, 1.0))
-		pos += vel * dt
-		pos.x = clampf(pos.x, -14.5, 14.5)
-		pos.z = clampf(pos.z, zb.x - 0.8, zb.y + 0.8)
-		var by_now := OceanTerrain.bed_y(pos.x, pos.z)
-		pos.y = clampf(pos.y, by_now + 0.65, -0.95)
-		c["pos"] = pos
-		c["vel"] = vel
-		node.position = pos
-
-		var hv := Vector2(vel.x, vel.z)
-		if hv.length_squared() > 0.0008:
-			c["yaw"] = lerp_angle(float(c["yaw"]), atan2(-vel.x, -vel.z), clampf(dt * 4.5, 0.0, 1.0))
-		var pitch := clampf(vel.y * 0.35, -0.30, 0.30)
-		node.rotation = Vector3(pitch, float(c["yaw"]), 0.0)
+	_motion.step(_creatures, dt)
 
 
 func interact_with_creature(c: Dictionary) -> void:
-	if c.is_empty():
+	if c.is_empty() or not _creatures.has(c):
 		return
 	var sid: String = String(c["id"])
 	var dname: String = String(_names.get(sid, sid))
-	scanned[sid] = true
+	if MarinePack.has_species(sid):
+		scanned[sid] = true
 	_scan_pulse_t = 0.85
 	diver.trigger_scan_pulse()
 
@@ -626,7 +605,6 @@ func interact_with_creature(c: Dictionary) -> void:
 		_creatures.remove_at(idx)
 	var node: Node3D = c.get("node")
 	if is_instance_valid(node):
-		_marine_nodes.erase(node)
 		node.queue_free()
 	_refresh_bucket_ui()
 	_show_toast("采集到 %s！已收入采集箱" % dname, 2.6)

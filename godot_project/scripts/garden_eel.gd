@@ -144,7 +144,7 @@ static func step(world, c: Dictionary, dt: float, group: Array, rng: RandomNumbe
 			var ftype: String = String(pel.get("food_type", "general_pellet"))
 			if ftype not in DIET: continue
 			var d := muzzle_pos.distance_to(pel["pos"] as Vector3)
-			if d < best_d:
+			if d < best_d and world.hardscape.segment_clear(muzzle_pos, pel.pos, 0.018, 0.03):
 				best_d = d
 				best_p = pel
 		if not best_p.is_empty():

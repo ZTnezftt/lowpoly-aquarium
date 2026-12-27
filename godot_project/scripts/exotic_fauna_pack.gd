@@ -13,6 +13,8 @@ const Hunger = preload("res://scripts/ai/hunger.gd")
 # =============================================================================
 
 const TIDAL_DROP_X := Habitat.DROP_X
+const AXOLOTL_DIET := ["protein_pellet", "shrimp_pellet", "crab_pellet", "general_pellet"]
+const STARFISH_DIET := ["algae_wafer"] + AXOLOTL_DIET
 
 class _SurfBuf:
 	var verts: PackedVector3Array = PackedVector3Array()
@@ -1158,7 +1160,7 @@ func _step_moon_jelly(c: Dictionary, dt: float, is_tidal: bool, water_y: float, 
 			var ft: String = String(pel.get("food_type", "general_pellet"))
 			if ft not in ["floating_flake", "general_pellet", "protein_pellet"]: continue
 			var d := pos.distance_to(pel["pos"] as Vector3)
-			if d < best_d:
+			if d < best_d and (d > 0.15 or _world.hardscape.segment_clear(pos, pel.pos, 0.018, 0.03)):
 				best_d = d
 				best_pel = pel
 		if not best_pel.is_empty():
@@ -1216,8 +1218,31 @@ func _step_moon_jelly(c: Dictionary, dt: float, is_tidal: bool, water_y: float, 
 	_apply_creature_transform(c, dt)
 
 
+# These two walkers cannot climb the tidal shelf. Skip unreachable sites,
+# including food trapped behind a rock within biting distance.
+func _nearest_bottom_food(pos: Vector3, radius: float, diet: Array, reach: float, area: Rect2) -> Dictionary:
+	var env: Habitat = _world.habitat
+	var best := {}
+	var best_d2 := INF
+	for item: Dictionary in _world.food_registry.query_candidates(pos, radius, diet):
+		var p: Vector3 = item.pos
+		var d2 := pos.distance_squared_to(p)
+		if d2 >= best_d2 or env.depth(p.x,p.z) < 0.08 or item.zone != env.zone_of_x(pos.x):
+			continue
+		var site := Vector2(p.x, p.z)
+		if site.distance_to(site.clamp(area.position, area.end)) > reach:
+			continue
+		if site.distance_to(Vector2(pos.x, pos.z)) <= reach:
+			if absf(pos.y-p.y) > 0.16 or not _world.food_registry.bite_clear(_world, pos, p):
+				continue
+		best_d2 = d2
+		best = item
+	return best
+
+
 func _step_axolotl(c: Dictionary, dt: float, is_tidal: bool, water_y: float, half_x: float, half_z: float) -> void:
 	Hunger.tick(c, dt)
+	c["eat_cd"] = maxf(0.0, float(c.get("eat_cd", 0.0)) - dt)
 	c["phase"] = float(c["phase"]) + dt * 3.2
 	c["state_t"] = float(c["state_t"]) - dt
 	c["gill_flick"] = float(c["gill_flick"]) - dt
@@ -1240,16 +1265,17 @@ func _step_axolotl(c: Dictionary, dt: float, is_tidal: bool, water_y: float, hal
 
 	var steer := Vector2(sin(target_yaw), cos(target_yaw))
 	var chasing_food := false
-	if _world.food_registry != null and not _world.food_registry.is_empty() and Hunger.wants_food(c, 0.9):
-		var cands: Array[Dictionary] = _world.food_registry.query_candidates(pos, 1.6, ["protein_pellet", "shrimp_pellet", "crab_pellet", "general_pellet"])
-		if not cands.is_empty():
-			var best_f: Dictionary = cands[0]
+	if c.eat_cd <= 0.0 and _world.food_registry != null and not _world.food_registry.is_empty() and Hunger.wants_food(c, 0.9):
+		var area := Rect2(x_min, -z_lim, x_max - x_min, 2.0 * z_lim)
+		var best_f := _nearest_bottom_food(pos, 1.6, AXOLOTL_DIET, 0.14, area)
+		if not best_f.is_empty():
 			var fpos: Vector3 = best_f["pos"]
 			var to_f := Vector2(fpos.x - pos.x, fpos.z - pos.z)
 			if to_f.length() <= 0.14:
-				var res: Dictionary = _world.food_registry.consume_portion(_world, int(best_f["id"]), pos, 0.16, ["protein_pellet", "shrimp_pellet", "crab_pellet", "general_pellet"])
+				var res: Dictionary = _world.food_registry.consume_portion(_world, int(best_f["id"]), pos, 0.16, AXOLOTL_DIET)
 				if bool(res.get("ok", false)):
 					Hunger.on_eat(c, 1.0)
+					c["eat_cd"] = 2.6
 					c["gill_flick"] = 0.45
 			else:
 				steer = to_f.normalized() * 2.4
@@ -1321,13 +1347,13 @@ func _step_starfish(c: Dictionary, dt: float, is_tidal: bool, water_y: float, ha
 	var steer := Vector2(sin(target_yaw), cos(target_yaw))
 	var chasing_food := false
 	if float(c["eat_cd"]) <= 0.0 and _world.food_registry != null and not _world.food_registry.is_empty() and Hunger.wants_food(c, 0.85):
-		var cands: Array[Dictionary] = _world.food_registry.query_candidates(pos, 1.4, ["algae_wafer", "protein_pellet", "shrimp_pellet", "crab_pellet", "general_pellet"])
-		if not cands.is_empty():
-			var bf: Dictionary = cands[0]
+		var area := Rect2(x_min, -z_lim, x_max - x_min, 2.0 * z_lim)
+		var bf := _nearest_bottom_food(pos, 1.4, STARFISH_DIET, 0.12, area)
+		if not bf.is_empty():
 			var fp: Vector3 = bf["pos"]
 			var to_f := Vector2(fp.x - pos.x, fp.z - pos.z)
 			if to_f.length() <= 0.12:
-				var res: Dictionary = _world.food_registry.consume_portion(_world, int(bf["id"]), pos, 0.15, ["algae_wafer", "protein_pellet", "shrimp_pellet", "crab_pellet", "general_pellet"])
+				var res: Dictionary = _world.food_registry.consume_portion(_world, int(bf["id"]), pos, 0.15, STARFISH_DIET)
 				if bool(res.get("ok", false)):
 					Hunger.on_eat(c, 0.95)
 					c["eat_cd"] = 3.5
